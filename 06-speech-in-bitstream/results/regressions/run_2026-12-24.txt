@@ -40,12 +40,12 @@ PASS  check_requires_hooks
 PASS  hook_refuses_nonascii_path
       old 8ec7823: exit 10  VIOLATED: the commit with a machine place in a non-ASCII file went through
       new HEAD: exit 0  HOLDS: refused
-FAIL  prepush_scans_outgoing
+PASS  prepush_scans_outgoing
       old 8ec7823: exit 10  VIOLATED: the side branch with a machine place was pushed
-      new HEAD: exit 1  (no output)
-FAIL  resume_continues_exactly
+      new HEAD: exit 0  HOLDS: the side branch was refused
+PASS  resume_continues_exactly
       old 80cbb9f: exit 10  VIOLATED: 12137 weights differ after the resume
-      new HEAD: exit 10  VIOLATED: 317 weights differ after the resume
+      new HEAD: exit 0  HOLDS: weights equal bit for bit
 PASS  commitmsg_accepts_merge
       old 8ec7823: exit 10  VIOLATED: refused: commit-msg: first line must be 'type(scope): subject' with type in ['feat', 'fix
       new HEAD: exit 0  HOLDS: accepted
@@ -53,4 +53,4 @@ PASS  no_hardcoding
       old dac5ce7: exit 10  VIOLATED: 119 finding(s)
       new HEAD: exit 0  HOLDS: 0 finding(s)
 
-16/18 regression checks behave as required (caught on the old code, hold on the new)
+18/18 regression checks behave as required (caught on the old code, hold on the new)
