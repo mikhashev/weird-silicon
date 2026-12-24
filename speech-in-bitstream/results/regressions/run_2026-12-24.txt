@@ -1,0 +1,23 @@
+PASS  qat_train22b
+      old 123a95a: exit 10  VIOLATED: 1 training forwards, 0 with quantize=True
+      new HEAD: exit 0  HOLDS: 2 training forwards, 1 with quantize=True
+PASS  init_train22b
+      old 123a95a: exit 10  VIOLATED: best_seed0.pt is not the untrained network
+      new HEAD: exit 0  HOLDS: best_seed0.pt is the untrained network
+PASS  init_kws_train
+      old 5d52f9d: exit 10  VIOLATED: best.pt is from step 4
+      new HEAD: exit 0  HOLDS: best.pt is from step 0
+PASS  qat_kws_train
+      old None: exit None  no old error to catch (not a regression pair)
+      new HEAD: exit 0  HOLDS: training forwards by mode: ['float', 'qat'], qat 2
+PASS  exit_step30b
+      old 123a95a: exit 10  VIOLATED: exit code 0 with every decoder giving wrong frames
+      new HEAD: exit 0  HOLDS: exit code 1 with every decoder giving wrong frames
+PASS  exit_baseline
+      old 123a95a: exit 10  VIOLATED: exit code 0 with both reference hashes wrong and the audit failing
+      new HEAD: exit 0  HOLDS: exit code 1 with both reference hashes wrong and the audit failing
+PASS  exit_kws_exact
+      old 5d52f9d: exit 10  VIOLATED: exit code 0 with no clip bit-exact
+      new HEAD: exit 0  HOLDS: exit code 1 with no clip bit-exact
+
+7/7 regression checks behave as required (caught on the old code, hold on the new)

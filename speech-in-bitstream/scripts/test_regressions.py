@@ -1,0 +1,238 @@
+"""Regression tests for the fixes after the outside review (Mike team chat 177, 183).
+
+Mike's acceptance rule (team chat 183): each test must first CATCH the error on the old code and then PASS on the
+fixed code. So every check runs twice, on the scripts as they were at an old revision and at the new one, each
+extracted with `git archive` into its own temporary tree, each in its own process, on synthetic data, on the CPU.
+
+A check exits 0 when the property holds, 10 when it is violated, anything else when the check itself broke.
+Expected: old -> 10 (caught), new -> 0 (holds).
+
+  qat_train22b       train22b.py trains through the integer arithmetic (a training forward with quantize=True)
+  init_train22b      train22b.py keeps the untrained network when no trained epoch beats it
+  init_kws_train     kws_train.py keeps step 0 when no later evaluation beats it
+  exit_step30b       step30b.py exits non-zero when a required decoder check fails
+  exit_baseline      baseline.py exits non-zero when the reference hashes or the audit fail
+  exit_kws_exact     kws_exact.py exits non-zero when a clip is not bit-exact
+plus one check of the new code only (no old error to catch there, said so in the table):
+  qat_kws_train      kws_train.py trains through the integer arithmetic
+
+Usage: python scripts/test_regressions.py [--new HEAD]
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import os
+import pathlib
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+PY = sys.executable
+OLD_STAGE2 = "123a95a"      # the pushed state the outside review read
+OLD_STAGE3 = "5d52f9d"      # stage 3 code before the review fixes
+
+PRELUDE = r'''
+import os, sys, json, copy, pathlib, tempfile, types
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+import numpy as np, torch
+tree = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(tree / "speech-in-bitstream" / "scripts"))
+sys.path.insert(1, str(tree / "01-silicon-bframe"))
+sys.dont_write_bytecode = True
+torch.manual_seed(0)
+HOLDS, VIOLATED = 0, 10
+def verdict(ok, why):
+    print(("HOLDS: " if ok else "VIOLATED: ") + why, flush=True)
+    sys.exit(HOLDS if ok else VIOLATED)
+'''
+
+TRAIN22B_FAKES = r'''
+import train22b as T
+args = types.SimpleNamespace(device="cpu", seed=0, gpu_frac=0.28, cache="unused", target="logmag",
+                             epochs1=1, epochs2=1, lr1=0.1, lr2=0.05, pool=2, repool=5, batch=2, val_stride=4,
+                             freq_channel=False, ridge=[1e-6])
+work = pathlib.Path(tempfile.mkdtemp())
+(work / "m.json").write_text("{}")
+args.manifest, args.out = str(work / "m.json"), str(work / "out")
+rng = np.random.default_rng(0)
+T.Store = lambda path: None
+T.train_pool = lambda sp, nz, n, seed, target: (rng.integers(0, 256, (2, T.TILE, T.TILE)).astype(np.uint8),
+                                                 rng.integers(0, 256, (2, T.BINS, T.BLOCK)).astype(np.uint8))
+T.val_blocks = lambda man, sp, nz, stride: ([], rng.integers(0, 256, (2, T.TILE, T.TILE)).astype(np.uint8))
+'''
+
+CHECKS = {
+    "qat_train22b": (OLD_STAGE2, PRELUDE + TRAIN22B_FAKES + r'''
+seen = []
+orig = T.SiliconResNet32.forward
+def fwd(self, x, quantize=True, leaky=0.01):
+    if torch.is_grad_enabled():
+        seen.append(bool(quantize))
+    return orig(self, x, quantize=quantize, leaky=leaky)
+T.SiliconResNet32.forward = fwd
+T.score = lambda vs, X, pred, target: {"delta": 0.0}
+T.run(args)
+verdict(any(seen), f"{len(seen)} training forwards, {sum(seen)} with quantize=True")
+'''),
+    "init_train22b": (OLD_STAGE2, PRELUDE + TRAIN22B_FAKES + r'''
+init = {}
+orig_init = T.SiliconResNet32.__init__
+def init_hook(self, *a, **k):
+    orig_init(self, *a, **k)
+    init["state"] = copy.deepcopy(self.state_dict())
+T.SiliconResNet32.__init__ = init_hook
+calls = []
+def score(vs, X, pred, target):     # the untrained network scores best; every trained epoch is worse
+    calls.append(1)
+    return {"delta": 1.0 if len(calls) == 1 else -1.0}
+T.score = score
+T.run(args)
+best = torch.load(pathlib.Path(args.out) / "best_seed0.pt", map_location="cpu")
+same = all(torch.equal(best[k], init["state"][k]) for k in init["state"])
+verdict(same, "best_seed0.pt " + ("is" if same else "is not") + " the untrained network")
+'''),
+    "init_kws_train": (OLD_STAGE3, PRELUDE + r'''
+import kws_train as K
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+calls = []
+def acc(model, g, x, y, batch, mode="exact"):
+    if mode == "exact":
+        calls.append(1)
+    a = 0.9 if (mode == "exact" and len(calls) == 1) else 0.1     # step 0 is the best; later all worse
+    return {"acc": a, "tie_share": 0.0, "acc_ties_by_class_order": a, "per_class": [a] * 12}
+K.accuracy_exact = acc
+sys.argv = ["kws_train.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu",
+            "--steps-float", "2", "--steps-qat", "2", "--batch", "2", "--eval-every", "2", "--eval-batch", "8"]
+try:
+    K.main()
+except SystemExit as e:
+    if e.code not in (None, 0):
+        raise
+ck = torch.load(work / "out" / "v0_seed0" / "best.pt", map_location="cpu")
+verdict(ck["step"] == 0, f"best.pt is from step {ck['step']}")
+'''),
+    "qat_kws_train": (None, PRELUDE + r'''
+import kws_train as K, kws_carrier as kc
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+seen = []
+orig = kc.Carrier.forward
+def fwd(self, x, mode="qat", leaky=0.01):
+    if torch.is_grad_enabled():
+        seen.append(mode)
+    return orig(self, x, mode=mode, leaky=leaky)
+kc.Carrier.forward = fwd
+sys.argv = ["kws_train.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu",
+            "--steps-float", "2", "--steps-qat", "2", "--batch", "2", "--eval-every", "2", "--eval-batch", "8"]
+K.main()
+verdict("qat" in seen, f"training forwards by mode: {sorted(set(seen))}, qat {seen.count('qat')}")
+'''),
+    "exit_step30b": (OLD_STAGE2, PRELUDE + r'''
+import step30b as S
+S.run_ffmpeg = lambda pre, post, path: (0, bytes(S.W * S.H * 2), "")    # decodes, but to the wrong pixels
+sys.argv = ["step30b.py", tempfile.mkdtemp()]
+code = 0
+try:
+    S.main()
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+verdict(code != 0, f"exit code {code} with every decoder giving wrong frames")
+'''),
+    "exit_baseline": (OLD_STAGE2, PRELUDE + r'''
+import baseline as Bl
+Bl.run_demo = lambda tag, hw, extra, timeout=None: ({"exit_code": 0, "stdout": "", "stderr": "", "verify_lines": [],
+                                                     "stream": "fake.h264", "stream_sha256": "0" * 64, "stream_bytes": 0},
+                                                    Bl.RAW / "fake.h264")
+Bl.probe_size = lambda stream: {"width": 16, "height": 16, "pix_fmt": "gray"}
+def decode(stream, w, h, pre, timeout=None, post_input=()):
+    return {"exit_code": 0, "stderr": "", "bytes": 33 * 256, "frame_count": 33, "trailing_bytes": 0,
+            "frames": [{"frame": i, "md5": "0" * 32, "sha256": str(i)} for i in range(33)]}   # wrong hashes
+Bl.decode = decode
+Bl.run = lambda cmd, timeout=None, text=True: (1, "", "audit failed")                        # the audit fails too
+code = 0
+try:
+    Bl.main()
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+verdict(code != 0, f"exit code {code} with both reference hashes wrong and the audit failing")
+'''),
+    "exit_kws_exact": (OLD_STAGE3, PRELUDE + r'''
+import kws_exact as E, kws_carrier as kc, kws_graph
+work = pathlib.Path(tempfile.mkdtemp())
+g = kws_graph.GRAPHS["v0"](seed=0)
+m = kc.Carrier(g)
+torch.save({"state": m.state_dict(), "graph": "v0", "seed": 0, "step": 0,
+            "tables": {k: torch.from_numpy(v) for k, v in m.int_tables().items()}}, work / "ck.pt")
+np.save(work / "val_x.npy", np.random.default_rng(0).integers(0, 256, (2, 40, 98)).astype(np.uint8))
+E.decode = lambda stream, W, H, decoder: np.zeros((2 * (len(g.layers) + 1), H, W), np.uint8)   # wrong frames
+sys.argv = ["kws_exact.py", "--ckpt", str(work / "ck.pt"), "--feats", str(work), "--part", "val",
+            "--decoder", "sw", "--out", str(work / "r.json")]
+code = 0
+try:
+    E.main()
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+verdict(code != 0, f"exit code {code} with no clip bit-exact")
+'''),
+}
+
+
+def extract(rev: str, dest: pathlib.Path) -> None:
+    data = subprocess.run(["git", "-C", str(REPO), "archive", rev, "speech-in-bitstream/scripts",
+                           "01-silicon-bframe"], capture_output=True, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+        tf.extractall(dest)
+
+
+def run_check(name: str, code: str, tree: pathlib.Path) -> tuple:
+    r = subprocess.run([PY, "-c", code, str(tree)], capture_output=True, text=True, timeout=900,
+                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1"))
+    line = next((l for l in r.stdout.splitlines() if l.startswith(("HOLDS", "VIOLATED"))), "")
+    return r.returncode, line or (r.stderr.strip().splitlines() or ["(no output)"])[-1]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--new", default="HEAD")
+    a = ap.parse_args()
+    trees = {}
+    with tempfile.TemporaryDirectory() as d:
+        def tree(rev):
+            if rev not in trees:
+                p = pathlib.Path(d) / rev.replace("/", "_")
+                p.mkdir()
+                extract(rev, p)
+                trees[rev] = p
+            return trees[rev]
+        failed = 0
+        rows = []
+        for name, (old, code) in CHECKS.items():
+            if old is not None:
+                rc_old, msg_old = run_check(name, code, tree(old))
+                ok_old = rc_old == 10
+            else:
+                rc_old, msg_old, ok_old = None, "no old error to catch (not a regression pair)", True
+            rc_new, msg_new = run_check(name, code, tree(a.new))
+            ok_new = rc_new == 0
+            ok = ok_old and ok_new
+            failed += not ok
+            rows.append((name, old, rc_old, msg_old, a.new, rc_new, msg_new, ok))
+            print(f"{'PASS' if ok else 'FAIL'}  {name}\n      old {old}: exit {rc_old}  {msg_old}\n"
+                  f"      new {a.new}: exit {rc_new}  {msg_new}", flush=True)
+        print(f"\n{len(rows) - failed}/{len(rows)} regression checks behave as required "
+              f"(caught on the old code, hold on the new)")
+        sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
