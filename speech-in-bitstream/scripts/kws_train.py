@@ -152,6 +152,7 @@ def main():
         model.train()
         rec = {"step": step, "phase": ph, "loss": loss_v, "val": ev, "val_float": evf,
                "sec_per_step": (time.time() - t0) / max(1, step - step0),
+               "logit_scale": float(torch.exp(model.log_scale)),
                "peak_vram_gb": (torch.cuda.max_memory_allocated() / 2**30) if dev.type == "cuda" else None}
         if evs is not None:
             rec["train_subset"] = evs
@@ -159,7 +160,7 @@ def main():
         log.write(json.dumps(rec) + "\n")
         log.flush()
         print(f"step {step} {ph} loss {loss_v} val int {ev['acc']:.4f} float {evf['acc']:.4f} "
-              f"ties {ev['tie_share']:.4f} {rec['sec_per_step']:.3f} s/step", flush=True)
+              f"ties {ev['tie_share']:.4f} scale {rec['logit_scale']:.2f} {rec['sec_per_step']:.3f} s/step", flush=True)
         new_best = ev["acc"] > best["acc"]
         if new_best:
             best = dict(ev, step=step, phase=ph)

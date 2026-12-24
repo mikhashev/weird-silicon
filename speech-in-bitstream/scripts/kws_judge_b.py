@@ -7,6 +7,7 @@ Usage: python scripts/kws_judge_b.py --feats DIR --out DIR [--device cpu|cuda] [
 import argparse
 import hashlib
 import json
+import sys
 import os
 import pathlib
 import time
@@ -123,7 +124,9 @@ def run(feats, out, device="cpu", gpu_frac=0.28, lambdas=LAMBDAS, solver=SOLVER,
         raise SystemExit(f"the validation subset is not balanced over 12 classes: {val_counts}")
     best, rows, (W, b) = select(Xtr, ytr, Xva, yva, NCLASS, lambdas, solver, log)
     assert W.size + b.size == NPARAM
-    res = {"chosen_lambda": lambdas[best], "val_accuracy": rows[best]["val_accuracy"],
+    # the chosen lambda must have converged; if its solver hit max_iter, (B) is not a finished judge (Zcode #187)
+    converged = not rows[best]["hit_max_iter"]
+    res = {"converged": converged, "chosen_lambda": lambdas[best], "val_accuracy": rows[best]["val_accuracy"],
            "val_accuracy_per_class": rows[best]["per_class"], "grid": rows, "parameters": NPARAM,
            "input": "uint8 / 255, flattened as mel * 98 + frame; scores = W x + b",
            "loss": "mean over classes of the class mean cross-entropy + lambda * sum(W^2)",
@@ -133,7 +136,8 @@ def run(feats, out, device="cpu", gpu_frac=0.28, lambdas=LAMBDAS, solver=SOLVER,
     np.save(out / "judge_b_W.npy", W)
     np.save(out / "judge_b_b.npy", b)
     (out / "judge_b.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
-    log(f"chosen lambda {res['chosen_lambda']:.3g}: val {100 * res['val_accuracy']:.2f} %, {NPARAM} parameters")
+    log(f"chosen lambda {res['chosen_lambda']:.3g}: val {100 * res['val_accuracy']:.2f} %, {NPARAM} parameters"
+        + ("" if converged else " -- NOT CONVERGED (hit max_iter): not a usable judge"))
     return res
 
 
@@ -144,7 +148,9 @@ def main():
     ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     ap.add_argument("--gpu-frac", type=float, default=0.28)
     a = ap.parse_args()
-    run(a.feats, a.out, a.device, a.gpu_frac)
+    res = run(a.feats, a.out, a.device, a.gpu_frac)
+    if not res["converged"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
