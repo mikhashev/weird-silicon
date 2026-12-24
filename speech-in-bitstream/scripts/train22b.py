@@ -10,7 +10,11 @@ Reads only train and validation data.
 
 Usage:
   python scripts/train22b.py baseline --target logmag|irm [...]
-  python scripts/train22b.py run --target logmag [--lr1 0.1] [--epochs1 20] [--freq-channel] [...]
+  python scripts/train22b.py run --target logmag [--lr1 0.1] [--epochs1 20] [--epochs2 20] [--freq-channel] [...]
+
+Training: float warm-up (--epochs1), then QAT (--epochs2) from the best state so far; the untrained network is a
+checkpoint candidate (fixed after the outside review, team chat 177: before, there was no QAT stage at all and
+the untrained network was never a candidate).
 """
 import argparse
 import json
@@ -153,40 +157,49 @@ def run(a):
     model = SiliconResNet32().to(dev)
     out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
     init = score(vs, Xv, predict(model, Xv, dev, a.freq_channel), a.target)
-    log = [{"epoch": 0, "val": init}]; print(json.dumps(log[-1]), flush=True)
-    opt = torch.optim.AdamW(model.parameters(), lr=a.lr1, weight_decay=0.0)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=a.epochs1, eta_min=a.lr1 / 20)
+    log = [{"stage": 0, "epoch": 0, "val": init}]; print(json.dumps(log[-1]), flush=True)
+    # the untrained network is the first candidate (outside review, team chat 177)
+    best = init["delta"]; torch.save(model.state_dict(), out / f"best_seed{a.seed}.pt")
     g = torch.Generator(device=dev); g.manual_seed(a.seed)
     ramp = freq_ramp(TILE, TILE, dev=dev)
     ar = torch.arange(CROP, device=dev)
-    best = -1e9
-    for ep in range(1, a.epochs1 + 1):
-        if ep == 1 or (ep - 1) % a.repool == 0:
-            X, T = train_pool(sp_tr, nz_tr, a.pool, a.seed * 1000 + ep, a.target)
-            Xg, Tg = torch.from_numpy(X).to(dev), torch.from_numpy(T).to(dev)
-        perm = torch.randperm(len(Xg), device=dev, generator=g)
-        tot = torch.zeros((), device=dev); nb = 0
-        for i in range(0, len(perm), a.batch):
-            j = perm[i:i + a.batch]; n = len(j)
-            y0 = torch.randint(PAD - CM, PAD + BINS - (CROP - CM) + 1, (n,), device=dev, generator=g)
-            x0 = torch.randint(PAD - CM, PAD + BLOCK - (CROP - CM) + 1, (n,), device=dev, generator=g)
-            rows = (y0[:, None] + ar)[:, :, None]; cols = (x0[:, None] + ar)[:, None, :]
-            xb = Xg[j[:, None, None], rows, cols]
-            tr = rows[:, CM:CROP - CM, :] - PAD; tc = cols[:, :, CM:CROP - CM] - PAD
-            tb = Tg[j[:, None, None], tr, tc].float()
-            f = ramp[rows].expand(n, CROP, CROP).unsqueeze(1) if a.freq_channel else None
-            p = model(model_input(xb, f), quantize=False, leaky=0.02)[:, 0, CM:CROP - CM, CM:CROP - CM]
-            loss = 0.3 * (p - tb).abs().mean() + 0.7 * torch.sqrt(((p - tb) ** 2).mean() + 1.0)
-            opt.zero_grad(set_to_none=True); loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 20.0); opt.step()
-            tot += loss.detach(); nb += 1
-        sched.step()
-        val = score(vs, Xv, predict(model, Xv, dev, a.freq_channel), a.target)
-        rec = {"epoch": ep, "loss": float(tot) / nb, "val": val, "s": round(time.time() - t0)}
-        log.append(rec); print(json.dumps(rec), flush=True)
-        if val["delta"] > best:
-            best = val["delta"]; torch.save(model.state_dict(), out / f"best_seed{a.seed}.pt")
-        (out / f"log_seed{a.seed}.json").write_text(json.dumps(log, indent=1))
+    ep_all = 0
+    # stage 1: float warm-up; stage 2: QAT through the exact integer arithmetic (PREREG section 6; it was missing)
+    for stage, epochs, lr, quant in ((1, a.epochs1, a.lr1, False), (2, a.epochs2, a.lr2, True)):
+        if quant and epochs > 0:
+            model.load_state_dict(torch.load(out / f"best_seed{a.seed}.pt", map_location=dev))
+        opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(epochs, 1), eta_min=lr / 20)
+        for ep in range(1, epochs + 1):
+            ep_all += 1
+            if ep_all == 1 or (ep_all - 1) % a.repool == 0:
+                X, T = train_pool(sp_tr, nz_tr, a.pool, a.seed * 1000 + ep_all, a.target)
+                Xg, Tg = torch.from_numpy(X).to(dev), torch.from_numpy(T).to(dev)
+            perm = torch.randperm(len(Xg), device=dev, generator=g)
+            tot = torch.zeros((), device=dev); nb = 0
+            leaky = 0.02 if not quant else 0.015 * max(0.0, 1 - ep / max(1, 0.6 * epochs))
+            for i in range(0, len(perm), a.batch):
+                j = perm[i:i + a.batch]; n = len(j)
+                y0 = torch.randint(PAD - CM, PAD + BINS - (CROP - CM) + 1, (n,), device=dev, generator=g)
+                x0 = torch.randint(PAD - CM, PAD + BLOCK - (CROP - CM) + 1, (n,), device=dev, generator=g)
+                rows = (y0[:, None] + ar)[:, :, None]; cols = (x0[:, None] + ar)[:, None, :]
+                xb = Xg[j[:, None, None], rows, cols]
+                tr = rows[:, CM:CROP - CM, :] - PAD; tc = cols[:, :, CM:CROP - CM] - PAD
+                tb = Tg[j[:, None, None], tr, tc].float()
+                f = ramp[rows].expand(n, CROP, CROP).unsqueeze(1) if a.freq_channel else None
+                p = model(model_input(xb, f), quantize=quant, leaky=leaky)[:, 0, CM:CROP - CM, CM:CROP - CM]
+                loss = 0.3 * (p - tb).abs().mean() + 0.7 * torch.sqrt(((p - tb) ** 2).mean() + 1.0)
+                opt.zero_grad(set_to_none=True); loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 20.0); opt.step()
+                tot += loss.detach(); nb += 1
+            sched.step()
+            val = score(vs, Xv, predict(model, Xv, dev, a.freq_channel), a.target)
+            rec = {"stage": stage, "epoch": ep, "loss": float(tot) / max(1, nb), "val": val, "s": round(time.time() - t0)}
+            log.append(rec); print(json.dumps(rec), flush=True)
+            if val["delta"] > best:
+                best = val["delta"]; torch.save(model.state_dict(), out / f"best_seed{a.seed}.pt")
+            (out / f"log_seed{a.seed}.json").write_text(json.dumps(log, indent=1))
+    (out / f"log_seed{a.seed}.json").write_text(json.dumps(log, indent=1))
 
 
 def baseline(a):
@@ -223,6 +236,8 @@ def main():
     ap.add_argument("--target", choices=["logmag", "irm"], default="logmag")
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--device", default="cuda")
     ap.add_argument("--epochs1", type=int, default=20); ap.add_argument("--lr1", type=float, default=0.1)
+    ap.add_argument("--epochs2", type=int, default=20, help="QAT epochs after the float warm-up")
+    ap.add_argument("--lr2", type=float, default=0.03)
     ap.add_argument("--pool", type=int, default=4096); ap.add_argument("--repool", type=int, default=5)
     ap.add_argument("--batch", type=int, default=128); ap.add_argument("--val-stride", type=int, default=4)
     ap.add_argument("--ridge", type=float, nargs="*", default=[1e-6, 1e-4, 1e-2])
