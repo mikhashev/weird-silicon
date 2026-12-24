@@ -74,7 +74,7 @@ def card_holder():
 PLACE = re.compile(
     r"(?<![\w$])[A-Za-z]:(?:\\\\|\\|/)(?!/)[\w.~-]+"
     r"|(?<![\w.:/}$)])/(?:home|Users|data|opt|srv|root|workspace|scratch|media|Volumes|mnt|c)/[\w.-]+"
-    r"|\\\\\\\\[\w.$-]+\\\\"
+    r"|\\\\[\w.$-]+\\"                                                   # a UNC share: \\server\
     r"|Path\.home\(|expanduser|expandvars|getcwd\(|\$\{?HOME\b|\$env:\w+"
     r"|%(?:USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP)%"
     r"|(?:environ|getenv)\W+(?:get\W+)?(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP)\b"
