@@ -208,6 +208,16 @@ class Carrier(nn.Module):
             for nm, a in zip(("idx0", "tab0", "idx1", "tab1"), pixel_maps(g, L)):
                 self.register_buffer(f"{nm}_{li}", torch.from_numpy(a.astype(np.int64)), persistent=False)
         self.register_buffer("mask", torch.from_numpy(region_mask(g)), persistent=False)
+        # exact scores sum integers by gathered pixel indices: CUDA has no integer matrix product (the first GPU
+        # run stopped on it); regions may differ in size, so short ones are padded with a pixel of weight 0
+        rows = [np.nonzero(m)[0] for m in region_mask(g)]
+        width = max(len(r) for r in rows)
+        idx = np.zeros((len(rows), width), np.int64)
+        valid = np.zeros((len(rows), width), np.int64)
+        for k, r in enumerate(rows):
+            idx[k, :len(r)], valid[k, :len(r)] = r, 1
+        self.register_buffer("region_idx", torch.from_numpy(idx), persistent=False)
+        self.register_buffer("region_valid", torch.from_numpy(valid), persistent=False)
         self.last = last_use(g)
 
     def _maps(self, li):
@@ -277,7 +287,8 @@ class Carrier(nn.Module):
             for n, u in self.last.items():
                 if u == li and n != INPUT:
                     pics.pop(n, None)
-        return out.to(torch.int64) @ self.mask.t().to(torch.int64)
+        o = out.to(torch.int64)
+        return (o[:, self.region_idx] * self.region_valid).sum(-1)       # (B, classes), exact on CPU and CUDA
 
     @torch.no_grad()
     def frames_int(self, x: torch.Tensor) -> List[np.ndarray]:

@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+# the card stays hidden unless KWS_TEST_CUDA=1 is set (check_cuda_exact needs it; GPU use needs Mike's word)
+if os.environ.get("KWS_TEST_CUDA") != "1":
+    os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
@@ -143,6 +145,27 @@ def check_graph_stream(name):
     return out
 
 
+def check_cuda_exact():
+    """exact scores on CUDA equal those on the CPU (the integer matrix product of the first version does not exist on
+    CUDA). Runs only when a card is visible and the card lease says it is free; skipped (and said) otherwise."""
+    if not torch.cuda.is_available():
+        return "cuda exact: skipped (no card visible)"
+    holder = kc.conf.card_holder()
+    if holder:
+        return f"cuda exact: skipped (the card is held: {holder})"
+    import kws_graph
+    g = kws_graph.GRAPHS["v1"](seed=0)
+    model = kc.Carrier(g)
+    rng = np.random.default_rng(11)
+    feats = torch.from_numpy(rng.integers(0, 256, (4, kc.conf.S["features"]["n_mel"],
+                                                     kc.conf.S["features"]["n_frames"])).astype(np.uint8))
+    cpu = model(kc.input_canvas(g, feats), mode="exact")
+    dev = torch.device("cuda")
+    gpu = model.to(dev)(kc.input_canvas(g, feats.to(dev)), mode="exact").cpu()
+    assert torch.equal(cpu, gpu), "exact scores differ between CPU and CUDA"
+    return "cuda exact: equal to the CPU on 4 canvases"
+
+
 if __name__ == "__main__":
     torch.manual_seed(0)
     for s in range(4):
@@ -150,4 +173,5 @@ if __name__ == "__main__":
     print(test_graph_rejects_unread_frame())
     print(check_graph_stream("v0"))
     print(check_graph_stream("v1"))
+    print(check_cuda_exact())
     print("all carrier tests passed")
