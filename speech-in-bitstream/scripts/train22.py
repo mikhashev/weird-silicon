@@ -133,7 +133,7 @@ def train_pool(speech, noise, n_blocks, rng):
 
 def val_set(man, speech, noise, limit=None):
     out = []
-    for m in man["mixtures"]["val"][:limit]:
+    for m in man["mixtures"]["val"][::limit or 1]:
         clean = speech.by_name(m["speech"])
         nz = excerpt(noise.by_name(m["noise"]), len(clean), m["u"])
         noisy, nn = mix(clean, nz, m["snr_db"])
@@ -288,7 +288,7 @@ def main():
     ap.add_argument("--epochs1", type=int, default=20); ap.add_argument("--epochs2", type=int, default=20)
     ap.add_argument("--lr1", type=float, default=0.4); ap.add_argument("--lr2", type=float, default=0.12)
     ap.add_argument("--pool", type=int, default=3000); ap.add_argument("--repool", type=int, default=5)
-    ap.add_argument("--batch", type=int, default=32); ap.add_argument("--val-limit", type=int, default=None)
+    ap.add_argument("--batch", type=int, default=32); ap.add_argument("--val-limit", type=int, default=None, help="use every Nth validation mixture")
     ap.add_argument("--ridge", type=float, nargs="*", default=[1e-6, 1e-4, 1e-2, 1.0])
     a = ap.parse_args()
     if a.cmd == "rf":
