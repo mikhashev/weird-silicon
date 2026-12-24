@@ -24,6 +24,9 @@ Properties that must stay covered (each was a real error, outside review, team c
 | a failed required check exits non-zero | `step30b.py`, `baseline.py` at `123a95a`; `kws_exact.py` at `5d52f9d` |
 | judge (B) exits non-zero when its chosen lambda did not converge | `kws_judge_b.py` at `7b1601a` |
 | no machine place, no folder name, no registered parameter as a literal in code (`conf.py check`) | the whole folder at `dac5ce7` (70 findings) |
+| the check flags every planted violation it can see statically (16 kinds) | `conf.py` at `80cbb9f` (caught 3 of 16) |
+| `--resume` keeps the best float state of the interrupted run | `kws_train.py` at `80cbb9f` |
+| the hooks refuse a commit that adds a machine place | `80cbb9f` (no hooks) |
 
 ## No machine places and no constants in code
 
@@ -36,8 +39,23 @@ Properties that must stay covered (each was a real error, outside review, team c
 - `python scripts/conf.py check` scans the committed code for machine places, folder names and registered parameters
   copied as literals (and class lists); it must report 0 findings before a commit. The only exemption is the line
   that defines the check's own patterns, marked `# check: pattern definition`.
+- What the check cannot see, by construction: values computed at run time (`2026 * 10000 + 1224`), paths assembled
+  from pieces, and numbers in `GENERIC` (each listed there with the reason it cannot be told from ordinary
+  arithmetic). Review still reads for these.
 - The scripts of the closed stages 1 and 2 keep their internal constants: they are the record of what ran. Machine
   places and folder names are checked in them too.
+
+## Hooks (Mike, team chat 208)
+
+Enabled for this worktree only: `git config --worktree core.hooksPath <the experiment folder>/hooks`.
+
+- `pre-commit`: `conf.py check --staged` (what the commit contains) and the machine-place pattern over every line the
+  commit adds anywhere in the repository.
+- `commit-msg`: English, `type(scope): subject` with a type from `settings.json`, "team chat N" instead of a bare
+  `#N`, a body of at most 15 lines.
+- `pre-push`: `conf.py check`, the data tests, the carrier tests and the regression set, with the Python named in
+  `local.json` (`python`); nothing is pushed if one fails.
+- `--no-verify` is a deliberate exception and is said in the commit message.
 
 ## Related rules from the same review
 
