@@ -5,8 +5,9 @@ Step 3.0 proved decoders parse 16 entries per list, 16 slices per frame and a pe
 honoured -- the ×slices factor the ~32,000-parameter budget rests on; (2) its weights saturated 2/3 of the pixels,
 with no negative weights and no motion; (3) its -hwaccel cuda run actually failed (CUDA_ERROR_INVALID_VALUE) and
 fell back to the CPU, recorded as "ok" because only the hash was checked. This run fixes all three: a DIFFERENT
-table in every slice, weights that keep most pixels off the clip, negative weights, non-zero motion vectors,
-log2_weight_denom 5, max_num_ref_frames 8, and a decoder check that rejects a silent CPU fallback.
+table in every slice, weights that keep most pixels off the clip, non-zero motion vectors, log2_weight_denom 5,
+max_num_ref_frames 8, and a decoder check that rejects a silent CPU fallback. It does NOT add negative weights:
+all 512 weights are 4..46 (team chat 168); negative weights are covered by the stage 1 streams.
 
 Usage: python scripts/step30b.py OUTDIR
 """
@@ -47,13 +48,13 @@ def main():
     pps = encode_pps()
     idr = encode_idr_ipcm(y, long_term_ref=True)
 
-    # A DIFFERENT 16-entry weight table in every slice. Weights sum near 64 (unit gain at LWD 5), with spread and
-    # negatives, so outputs vary without saturating; offsets small; one list's entries alias the IDR 16  times.
+    # A DIFFERENT 16-entry weight table in every slice. Weights sum near 64 (unit gain at LWD 5), with spread
+    # (all non-negative: 4..46, no weight below zero; team chat 168), so outputs vary without saturating; offsets small; one list's entries alias the IDR 16  times.
     def table(row):
         l0, l1 = [], []
         for k in range(N_ENTRY):
             base = 32 + ((row * 5 + k * 3) % 21) - 10          # 22..42
-            w0 = int(base + (-18 if (k + row) % 4 == 0 else (k % 7) - 3))  # includes negatives
+            w0 = int(base + (-18 if (k + row) % 4 == 0 else (k % 7) - 3))  # 4..46, never negative
             w1 = int(64 - base + ((row * 2 + k) % 9) - 4)
             w0 = max(-48, min(48, w0)); w1 = max(-48, min(48, w1))
             o = int(((row * 3 + k * 7) % 21) - 10)             # -10..10
