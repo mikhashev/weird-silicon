@@ -1,6 +1,6 @@
 # Stage 2 pre-registration: a speech post-filter run by a stock H.264 decoder
 
-Draft 1, 2026-12-24. Written before any stage 2 code or data. Frozen by a commit before any script reads speech or noise data. What is chosen later on training and validation data (the graph, the training settings, the median window) enters as dated notes at the end, all before step 2.7, the only reading of the test part; nothing above is edited after the freeze.
+Draft 2, 2026-12-24 (draft 1 `5af3a16`, reviews: Johnny team chat 79, Anti 81). Written before any stage 2 code or data. Frozen by a commit before any script reads speech or noise data. What is chosen later on training and validation data (the graph, the training settings, the median window) enters as dated notes at the end, all before step 2.7, the only reading of the test part; nothing above is edited after the freeze.
 
 Stage 1 is `feasibility.md`. Plan: `autoresearch-win-rtx/docs/speech-in-bitstream-plan-2026-12-24.md`, draft 3, section 4.
 
@@ -12,11 +12,13 @@ Can a network that a stock H.264 decoder computes (two inputs per neuron, intege
 
 The receiver builds the stream (team chat 69, 72, Mike 76). Noisy speech reaches the receiver as ordinary audio (Opus over the network, or the microphone). The network, 32 B-frames, arrives once and is kept.
 
-1. Receiver: noisy 16 kHz mono → STFT (Hann, 256 points, hop 160: 129 bins, 10 ms frames).
-2. Log-magnitude in dB relative to the maximum of this 2.24 s block, clipped to [−80, 0] dB, quantised to uint8 (step 0.314 dB). Frames run along x, bins along y.
-3. Packed into the input tile of an I_PCM IDR frame (1536×512, tiles of 256 with 16-pixel padding; 224 frames × 129 bins used, other pixels 0). The saved B-frames are appended.
+1. Receiver: the STFT of the whole noisy utterance, 16 kHz mono, Hann, 256 points, hop 160 (129 bins, 10 ms frames), `scipy.signal.stft` with its default padding. An utterance of n samples gives F frames (for 35,840 samples, 225; team chat 79); F is printed per utterance.
+2. The F frames are cut into blocks of 224 consecutive frames; the last block is filled with frames of zeros up to 224 and the filled frames are dropped again in step 5.
+3. Per block: log-magnitude in dB relative to max(block maximum, 1e-8), clipped to [−80, 0] dB, quantised to uint8 (step 80/255 = 0.314 dB, relative to the block, not absolute). Frames run along x, bins along y. Packed into the input tile of an I_PCM IDR frame (1536×512, tiles of 256 with 16-pixel padding; 224 frames × 129 bins used, other pixels 0). The saved B-frames are appended.
 4. The decoder computes the network. The output tile of the last frame holds a mask `m` in uint8.
-5. Receiver: `m / 255` times the noisy STFT, inverse STFT with the noisy phase, overlap of consecutive blocks by plain concatenation of 224-frame blocks (block edges are reported, not hidden).
+5. Receiver: the block masks are put back side by side into one F-frame mask, `m / 255` multiplies the noisy STFT, and one inverse STFT of the whole utterance with the noisy phase gives the output. A real mask does not move the signal in time, so the output has no delay; block edges are not seams in the waveform, and their effect is reported (SI-SDR of frames within 5 of an edge against the rest).
+
+The 128-tile fallback stream of stage 1 cannot carry this input (129 bins do not fit a 128-pixel tile); it belongs to the image demo only.
 
 Only step 4 runs in the decoder. Steps 1–3 and 5 are timed and reported separately.
 
@@ -34,32 +36,32 @@ Constraints of the carrier (stage 1, `feasibility.md` §2): 32 B-frames; 12 chan
 - The graph (which pictures, tiles and shifts each layer reads) is chosen in step 2.2 on train and validation only, starting from upstream's `build_resnet32_graph` pattern, and is recorded as a dated note before step 2.7. The receptive field of the frozen graph (frames × bins) is printed then.
 - Target: the ideal ratio mask `sqrt(|S|² / (|S|² + |N|²))`, in uint8.
 - Training: float pre-training, then quantisation-aware training through the exact integer arithmetic of `sim_b_frame` with a straight-through estimator, as upstream's `train_resnet32.py` does. Loss: mean squared error between the predicted and the ideal mask, weighted by the noisy magnitude. CPU only. Learning rate, steps and the depth-drift fix (stage 1 §3.2) are chosen on validation; the chosen values are written here as a dated note before step 2.7.
-- Seeds: 3 training seeds. The test reports each seed and their mean; the decision uses the mean.
+- Seeds: 3 training seeds. The test reports each seed; the decision uses, per speaker, the mean over the three seeds (section 7).
 
 ## 5. Baselines (all fitted on the same training data, chosen on the same validation data)
 
 - **(A) Noisy input**, unchanged.
-- **(B) Linear filter of the same reach** (the judge): a 2D linear convolution on the same uint8 log-magnitude input, with a window equal to the frozen graph's receptive field (frames × bins, thousands of taps, not 1,152; team chat 70), plus a bias, its output clipped to [0, 1] as a mask. Fitted by least squares on the training mixtures.
-- **(C) Median filter** on the log-magnitude, window chosen on validation, used as a mask the same way.
+- **(B) Linear filter of the same reach** (the judge): a 2D linear convolution on the same uint8 log-magnitude input, with a window equal to the frozen graph's receptive field (frames × bins, thousands of taps, not 1,152; team chat 70), plus a bias, its output clipped to [0, 1] as a mask. Fitted with the same loss as the network (squared error to the ideal mask, weighted by the noisy magnitude) and a ridge penalty whose weight is chosen on validation.
+- **(C) Median filter** on the log-magnitude, window (frames × bins) chosen on validation; mask = min(1, smoothed magnitude / noisy magnitude), applied as in step 5.
 - **(D) A classical spectral noise suppressor** (Wiener with a minimum-statistics noise estimate), for orientation only.
 - **Ceiling:** the oracle ideal ratio mask in uint8.
 
 ## 6. Exactness
 
-For every test input the compiled stream is decoded by FFmpeg 8.1.2 (software `h264`) and all 33 frames must equal the simulator's byte for byte. For 50 test inputs, chosen by seed, the same is checked on NVDEC (`h264_cuvid -fps_mode passthrough`) and in desktop Chrome WebCodecs. On a mismatch the plan's arbiter applies (draft 3, step 2.5): if the decoders agree with each other and not with the simulator, the fault is ours.
+For every test input (40 speakers × 10 utterances × 3 SNRs × 3 seeds, about 3,600 blocks; about a minute of CPU at the stage 1 rate) the compiled stream is decoded by FFmpeg 8.1.2 (software `h264`) and all 33 frames must equal the simulator's byte for byte. For 50 test inputs, chosen by seed, the same is checked on NVDEC (`h264_cuvid -fps_mode passthrough`) and in desktop Chrome WebCodecs. On a mismatch the plan's arbiter applies (draft 3, step 2.5): if the decoders agree with each other and not with the simulator, the fault is ours.
 
 ## 7. Metrics and test
 
-- SI-SDR (after compensating any delay of the path) and STOI (pystoi, MIT) on every test mixture, against the clean utterance.
-- Unit of the test: the speaker. Per speaker, the mean over its utterances and SNRs of (network − baseline B).
-- Test: paired sign-flip permutation over the 40 speakers, all 2^40 sign patterns approximated by 100,000 random ones with seed 20261224, one-sided for "network better", for SI-SDR; the same for STOI two-sided.
+- SI-SDR and STOI (pystoi, MIT) on every test mixture, against the clean utterance. No delay search: the path has no delay (section 2, step 5).
+- Unit of the test: the speaker. Per speaker, d = the mean over its utterances, its SNRs and the three seeds of (network − baseline B).
+- Test: sign-flip permutation of the 40 values d, 100,000 random sign patterns with seed 20261224. Two one-sided p values are reported for each metric: p_better (share of patterns with mean ≥ the observed mean) and p_worse (share with mean ≤ it). With 40 speakers p ≤ 0.05 is reachable (26 of 40 in one direction gives 0.040; team chat 79); the Monte Carlo error at p = 0.05 is about 0.0007.
 
 ## 8. Outcomes (decided now)
 
 Condition for every outcome: section 6 holds on all test inputs (otherwise the result is "the network does not run exactly in the decoder" and stops there).
 
-- **Success:** mean Δ SI-SDR over (B) ≥ +0.5 dB with p ≤ 0.05, and mean STOI not below max(noisy input, B) − 0.005.
-- **Worse:** mean Δ SI-SDR ≤ −0.5 dB with p ≤ 0.05, or STOI significantly below (B).
+- **Success:** mean Δ SI-SDR over (B) ≥ +0.5 dB with p_better ≤ 0.05, and mean STOI not below max(noisy input, B) − 0.005.
+- **Worse:** mean Δ SI-SDR ≤ −0.5 dB with p_worse ≤ 0.05, or mean Δ STOI over (B) < −0.005 with p_worse ≤ 0.05 for STOI. (Success and Worse cannot both hold: Success needs STOI above (B) − 0.005, Worse needs it below.)
 - **No difference / inconclusive:** everything else, with the reason written out.
 
 Reported in every outcome: per SNR and per noise kind, (C), (D) and the ceiling; the three seeds; time per step of section 2 on the desktop and, if Mike runs the page again, on a phone; bytes on the wire (the network once; per message, the Opus audio only).
@@ -70,8 +72,8 @@ TTS and translation (no-go on this carrier, `feasibility.md` §5); a self-contai
 
 ## 10. Open before the freeze
 
-- **MUSAN download (Mike).** The MUSAN archive at OpenSLR 17 holds music and speech as well as noise and is about 11 GB as one file (to be checked before downloading); only its `noise` part is kept. LibriSpeech `dev-clean` and `test-clean` are about 0.7 GB together.
-- The graph, the training settings and the median window: chosen on validation and written here as dated notes before the freeze.
+- **Data download: approved by Mike (team chat 82), running.** `musan.tar.gz` is 11,086,114,085 bytes (Content-Length at OpenSLR 17; no checksum is published there, so its MD5 is recorded on arrival); only its `noise` part is kept. LibriSpeech `dev-clean.tar.gz` 337,926,286 and `test-clean.tar.gz` 346,663,984 bytes, checked against OpenSLR's `md5sum.txt` (42e2234b…00a1, 32fa31d2…49a9). Downloading is not reading: no script opens the audio before the freeze.
+- After the freeze, before step 2.7, as dated notes: the graph, the training settings, the ridge weight of (B), the median window.
 - Review by Anti, Zcode and Johnny.
 
 ## Changes after the freeze
