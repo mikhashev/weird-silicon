@@ -1,6 +1,6 @@
 # Stage 3 pre-registration: spoken words recognised by a stock H.264 decoder (keyword spotting)
 
-Draft 3b, 2026-12-24 (draft 1 `fb7e98c`, draft 2 `ed8ec95`; reviews: Johnny team chat 126, Anti 127, Zcode 130–131; data numbers and parameter budget filled before this review round so it is read once) (Mike, team chat 118, 120, 123: the goal is "audio → text"; keyword spotting first). Not frozen; step 3.0 and 3.0b are run (section 3), the data is downloaded (section 4), no speech has been read and no network trained. Stage 2 (the speech post-filter) is closed with a negative result (section 9).
+Draft 3c, 2026-12-24 (draft 1 `fb7e98c`, draft 2 `ed8ec95`, draft 3b `8e3c114`; reviews: Johnny team chat 126 and 164, Anti 127 and 146, Zcode 130–131 and 148; data numbers and parameter budget filled before this review round so it is read once) (Mike, team chat 118, 120, 123: the goal is "audio → text"; keyword spotting first). Not frozen; step 3.0 and 3.0b are run (section 3), the data is downloaded (section 4), no speech has been read and no network trained. Stage 2 (the speech post-filter) is closed with a negative result (section 9).
 
 ## 1. Question
 
@@ -8,7 +8,7 @@ Can a network that a stock H.264 decoder computes turn one second of speech into
 
 ## 2. Signal path (the receiver builds the stream, as in stage 2)
 
-1. Receiver: 1 s of 16 kHz mono (padded or cut to 16,000 samples) → log-mel spectrogram: 40 mel bands, 25 ms windows, 10 ms hop (98 frames), power in dB on a **fixed reference** (0 dB = full scale of the int16 input, not the clip's own maximum), clipped to [−80, 0] dB with an eps floor, uint8. A fixed reference keeps loudness a feature (Warden §5.5: the clips are cut around the loudest one-second window and the quiet ones are dropped, so absolute level carries signal, team chat 148) and gives "silence" a low, non-degenerate image instead of a full-scale one.
+1. Receiver: 1 s of 16 kHz mono → exactly 16,000 samples: a shorter clip is padded with zeros at the end, a longer one keeps its first 16,000 samples; "silence" excerpts are cut at 16,000 samples by construction → log-mel spectrogram: 40 mel bands, 25 ms windows (400 samples), 10 ms hop (160 samples), no centring, only full windows: 1 + (16,000 − 400) // 160 = **98 frames** (a centred STFT would give 101; the feature code prints the frame count, and anything but 98 means the code does not follow this convention; team chat 164), power in dB on a **fixed reference** (0 dB = full scale of the int16 input, not the clip's own maximum), clipped to [−80, 0] dB with an eps floor, uint8. A fixed reference keeps loudness a feature (Warden §5.5: the clips are cut around the loudest one-second window and the quiet ones are dropped, so absolute level carries signal, team chat 148) and gives "silence" a low, non-degenerate image instead of a full-scale one.
 2. Packed into the input tile of an I_PCM frame (frames along x, mel bands along y, edge replication as in stage 2), the saved B-frames appended.
 3. The decoder computes the network. In the last frame, one output region per word holds that word's score (uint8).
 4. Receiver: reads the scores and prints the word with the highest one ("silence" and "unknown" are words too).
@@ -46,7 +46,7 @@ A note on what the output can hold (team chat 126, 130): every pixel of the last
 - **Parameter budget (from step 3.0, measured).** Position-dependent weights hold on every decoder, so a layer (one B-frame) may carry up to 16 entries in each reference list in each slice header, and a frame may have many slices. On a 768×256 input (48×16 = 768 macroblocks) with one slice per macroblock row (16 slices), one frame carries up to 16 slices × (16 + 16) entries × (weight, offset) = 1,024 trained numbers; over 32 frames that is up to **~32,000 parameters** (versus upstream's 1,152). The network is designed inside this budget.
 - The graph (how the 98×40 input is pooled and how the 12 class scores are read from the last frame) is designed on training and validation data only, and its exact parameter count is recorded as a dated note before the test. The starting design: a tree of average-pooling B-frames with shifts 1, 2, 4, … (a 2-input neuron averages a picture with its shifted copy) collapses the 98 frames, then position-dependent weights in the later frames act as a per-word template, and 12 fixed regions of the last frame hold the class scores.
 - Training: float, then QAT through the exact integer arithmetic (STE), cross-entropy on the word scores; on the GPU (it runs beside other jobs; the card queue is checked first); 3 seeds.
-- **Judge (B): multinomial logistic regression on the same uint8 input** (all 40 × 98 values and a bias: 47,052 position-dependent weights, a full linear template of each word; stronger than any linear convolution, team chat 127), ridge weight chosen on validation. A linear classifier is also what the decoder computes if the network has no clipping in use, so "better than (B)" means the non-linearity helps.
+- **Judge (B): multinomial logistic regression on the same uint8 input** (all 40 × 98 values and a bias: 47,052 position-dependent weights, a full linear template of each word; stronger than any linear convolution, team chat 127), ridge weight chosen on validation. "Better than (B)" means the decoder's network beats a full linear template on held-out speakers; it does not by itself say why. With clipping unused the decoder computes a *structured* linear map (two inputs per neuron, fixed connections, fewer weights than (B)), so a gain can come from the non-linearity (clipping, rounding) or from the structure acting as a prior (team chat 164). Reported, not tested: the validation accuracy of the same trained network in the simulator with clipping switched off; a small drop means the gain is structure, not non-linearity.
 - For orientation, not a judge: published small keyword spotters on the same task (accuracies and parameter counts with their sources, read at source before they are cited).
 
 ## 6. Exactness
@@ -55,8 +55,8 @@ As stage 2: every test clip through the compiled stream on FFmpeg software, bit-
 
 ## 7. Metric and test
 
-- Top-1 accuracy on the official test list.
-- Unit of the test: the speaker, on the **balanced test subset** (the 11 speech classes × 396 = 4,356 clips; "silence" has no speaker and is left out). Per speaker, d = accuracy of the network − accuracy of (B) over that speaker's clips in the subset, mean over the 3 seeds; the mean d is the simple unweighted mean over the speakers with at least one clip in the subset (their number is written in the manifest). Sign-flip permutation over those speakers, 100,000 patterns, p = (1 + count) / (N + 1), p_better and p_worse. Reported beside it, not tested: the balanced 12-class accuracy (with "silence"), and the unbalanced accuracy over the full `testing_list.txt` (its 11 classes, no "silence") for comparability.
+- Top-1 accuracy on the official test list. A word's score is the sum of the pixels of its output region (an exact integer). The network's answer is the word with the highest score; **a tie at the top counts as a wrong answer** in every accuracy and in d (stricter than a fixed class order: (B) is float and does not tie, so a tie-break would hand the network free guesses); the share of tied test clips is printed, and beside it, not tested, the accuracy with ties broken by the class order of section 4 (team chat 164).
+- Unit of the test: the speaker, on the **balanced test subset** (the 11 speech classes × 396 = 4,356 clips; "silence" has no speaker and is left out). Per speaker, d = accuracy of the network − accuracy of (B) over that speaker's clips in the subset, mean over the 3 seeds; the mean d is the simple unweighted mean over the speakers with at least one clip in the subset (their number is written in the manifest). Sign-flip permutation over those speakers, 100,000 patterns, p = (1 + count) / (N + 1), p_better and p_worse. Reported beside it, not tested: the balanced 12-class accuracy (with "silence"; labelled: the 396 test "silence" clips are cut from 39.9 s of noise, so each second is reused about 10 times and they are about 40 independent samples, not 396, team chat 164), and the unbalanced accuracy over the full `testing_list.txt` (its 11 classes, no "silence") for comparability.
 
 ## 8. Outcomes (decided now)
 
@@ -64,7 +64,7 @@ As stage 2: every test clip through the compiled stream on FFmpeg software, bit-
 - **Worse:** mean d ≤ −5 points with p_worse ≤ 0.05.
 - **No difference / inconclusive:** everything else.
 
-Reported in every outcome: accuracy per word, the confusion matrix, the three seeds, (B), the parameter count used, time per step on the desktop and on a phone, bytes on the wire (the network once).
+Reported in every outcome: accuracy per word, the confusion matrix, the three seeds, (B) with its ridge weight and its validation accuracy printed beside its test accuracy (47,052 weights is close to the number of training clips, so the strength of (B) is a choice made on validation, team chat 164), the parameter count used (the network has fewer parameters than (B): at most 32,768 against 47,052, so a gain is not bought with capacity), time per step on the desktop and on a phone, bytes on the wire (the network once).
 
 ## 9. Stage 2, closed
 
@@ -72,5 +72,5 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 
 ## 10. Open
 
-- Reviewed by Anti (team chat 146) and Zcode (148); their fixes applied in draft 3b. Johnny's round open.
-- Step 3.0b is closed on every decoder, iPhone included (team chat 150). After Johnny's round: freeze, then train on Mike's word.
+- Reviewed by Anti (team chat 146), Zcode (148) and Johnny (164); their fixes applied in drafts 3b and 3c. Step 3.0b is closed on every decoder, iPhone included (team chat 150).
+- Next: freeze on Mike's word, then train on Mike's separate word. The graph inside the 32,768 budget is designed on training and validation data and recorded as a dated note before the test (section 5).
