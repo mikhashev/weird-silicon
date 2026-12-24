@@ -1,0 +1,3 @@
+results/raw/*.h264
+results/raw/phase1/phase1_out/
+results/raw/phase1/*.py
