@@ -71,7 +71,7 @@ def balanced_accuracy(pred, y, nclass):
 
 def choose(accs, lambdas):
     """Index of the highest accuracy; ties go to the larger lambda."""
-    return max(range(len(lambdas)), key=lambda i: (round(accs[i], 12), lambdas[i]))
+    return max(range(len(lambdas)), key=lambda i: (round(accs[i], 9), lambdas[i]))
 
 
 def select(Xtr, ytr, Xva, yva, nclass, lambdas=LAMBDAS, solver=SOLVER, log=print):

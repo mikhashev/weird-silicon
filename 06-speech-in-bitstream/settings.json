@@ -42,7 +42,8 @@
   "canvas_mb": [48, 16],
   "tile_mb": [7, 3],
   "grid": [6, 5],
-  "pad": [7, 4]
+  "pad": [7, 4],
+  "input_skip_layers": [7, 13, 19]
  },
  "judge_b": {
   "lambda_log10_from": -6,
@@ -69,6 +70,10 @@
  "exact": {
   "nvdec_threads": 4,
   "chunk": 64
+ },
+ "hooks": {
+  "commit_types": ["feat", "fix", "docs", "test", "refactor", "perf", "build", "ci", "chore"],
+  "body_max_lines": 15
  },
  "test": {
   "n_perm": 100000,

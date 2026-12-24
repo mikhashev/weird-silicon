@@ -45,7 +45,7 @@ def accuracy_exact(model, g, x_u8, y, batch, mode="exact"):
         ties.append(n_top > 1)
     p, t = torch.cat(preds), torch.cat(ties)
     right = (p == y) & ~t
-    per = [float(right[y == c].float().mean()) if (y == c).any() else None for c in range(12)]
+    per = [float(right[y == c].float().mean()) if (y == c).any() else None for c in range(len(CLASSES))]
     return {"acc": float(right.float().mean()), "tie_share": float(t.float().mean()),
             "acc_ties_by_class_order": float((p == y).float().mean()), "per_class": per}
 
@@ -106,11 +106,11 @@ def main():
     if a.subset:
         gen = np.random.default_rng(a.seed)
         yy = ty.cpu().numpy()
-        keep = np.concatenate([gen.choice(np.nonzero(yy == c)[0], size=a.subset // 12, replace=False)
-                               for c in range(12)])
+        keep = np.concatenate([gen.choice(np.nonzero(yy == c)[0], size=a.subset // len(CLASSES), replace=False)
+                               for c in range(len(CLASSES))])
         keep = torch.from_numpy(np.sort(keep)).to(dev)
         tx, ty = tx[keep], ty[keep]
-    counts = torch.bincount(ty, minlength=12)
+    counts = torch.bincount(ty, minlength=len(CLASSES))
     assert (counts > 0).all(), f"a class has no training clip: {counts.tolist()}"
     order = torch.argsort(ty)
     start = torch.cumsum(counts, 0) - counts
@@ -122,11 +122,19 @@ def main():
     step0 = 0
     best = {"acc": -1.0}
     best_float = {"acc": -1.0}
+    resumed = None
     if a.resume:
-        ck = torch.load(a.resume, map_location=dev)
-        model.load_state_dict(ck["state"])
-        step0 = ck["step"]
-        best = ck.get("best", best)
+        # a resumed run continues the saved one: weights, both best records, Adam's state and the random state
+        # (Anti #205, Zcode #206: best_float and the optimizer were lost before); the log says it resumed
+        resumed = torch.load(a.resume, map_location=dev)
+        model.load_state_dict(resumed["state"])
+        step0 = resumed["step"]
+        best = resumed.get("best", best)
+        best_float = resumed.get("best_float", best_float)
+        if "rng" in resumed:
+            torch.set_rng_state(resumed["rng"].cpu())
+        if dev.type == "cuda" and resumed.get("cuda_rng") is not None:
+            torch.cuda.set_rng_state_all([s.cpu() for s in resumed["cuda_rng"]])
     print(f"graph {g.name}: {len(g.layers)} frames, {params} parameters in use; train {len(ty)} clips "
           f"{counts.tolist()}; val {len(vy)}; device {dev}", flush=True)
 
@@ -160,17 +168,27 @@ def main():
             best_float.update(acc=evf["acc"], step=step)
             torch.save({"state": model.state_dict(), "step": step}, out / "best_float.pt")
         ck = {"state": model.state_dict(), "step": step, "graph": a.graph, "seed": a.seed, "best": best,
+              "best_float": dict(best_float),
               "tables": {k: torch.from_numpy(v).to(torch.int32) for k, v in model.int_tables().items()},
+              "opt": opt.state_dict() if opt is not None else None, "opt_phase": phase,
+              "rng": torch.get_rng_state(),
+              "cuda_rng": torch.cuda.get_rng_state_all() if dev.type == "cuda" else None,
               "args": vars(a)}
         torch.save(ck, out / "checkpoint.pt")
         if new_best:
             torch.save(ck, out / "best.pt")
     log = open(out / "log.jsonl", "a", encoding="utf-8")
     t0 = time.time()
-    if step0 == 0:
-        evaluate(0, "init", None)
     opt = None
     phase = None
+    if resumed is not None:
+        log.write(json.dumps({"resumed_from_step": step0, "from": str(a.resume), "best_float": best_float,
+                              "optimizer_saved_for_phase": resumed.get("opt_phase")}) + "\n")
+        log.flush()
+        print(f"resumed at step {step0} (best float {best_float.get('acc')}, optimizer of phase "
+              f"{resumed.get('opt_phase')})", flush=True)
+    if step0 == 0:
+        evaluate(0, "init", None)
     for step in range(step0, total):
         ph = "float" if step < a.steps_float else "qat"
         if ph != phase:
@@ -185,9 +203,12 @@ def main():
             tables = [model.w0, model.o0, model.w1, model.o1]
             # the logit scale has its own small rate: at the tables' rate it would blow the logits up (Anti #181)
             opt = torch.optim.Adam([{"params": tables, "lr": base}, {"params": [model.log_scale], "lr": a.lr_scale}])
+            if resumed is not None and resumed.get("opt") is not None and resumed.get("opt_phase") == ph:
+                opt.load_state_dict(resumed["opt"])            # Adam's moments of the interrupted phase
+                resumed["opt"] = None
         gr = opt.param_groups[0]                                     # cosine decay of the tables' rate
         gr["lr"] = base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph))
-        cls = torch.randint(0, 12, (a.batch,), device=dev)
+        cls = torch.randint(0, len(CLASSES), (a.batch,), device=dev)
         pick = order[start[cls] + (torch.rand(a.batch, device=dev) * counts[cls]).long()]
         xb = shift_time(tx[pick], a.aug_shift)
         scores = model(kc.input_canvas(g, xb), mode=ph)

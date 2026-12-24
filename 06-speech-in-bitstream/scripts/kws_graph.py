@@ -175,7 +175,7 @@ def conv_stack(n_conv: int, rng) -> List[Layer]:
         else:
             d = [1, 2][(k // 2) % 2]
             shift = lambda c, d=d: (0, (d if c % 2 == 0 else -d))
-        skip = l in (7, 13, 19)
+        skip = l in _G["input_skip_layers"]
         src0 = [(c, (0, 0)) for c in range(C)]
         if skip:
             src1 = [(None, offs[(c + l) % C]) for c in range(C)]

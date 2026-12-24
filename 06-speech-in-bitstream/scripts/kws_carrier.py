@@ -49,7 +49,7 @@ ROUND = 1 << LWD
 W_MAX = _C["w_max"]         # |w| <= W_MAX per entry, so w0 + w1 stays inside the spec's [-128, 128]
 MAX_REF_FRAMES = _C["max_ref_frames"]   # SPS max_num_ref_frames; the input holds one slot as long-term picture 0
 O_MIN, O_MAX = -128, 127    # ITU-T H.264 7.4.3.2: luma offsets (spec limits, not parameters)
-MV_MAX_X, MV_MAX_Y = 2048, 512   # ITU-T H.264 Table A-1, level 5.1 motion-vector range (spec limits)
+MV_MAX_X, MV_MAX_Y = 2 ** 11, 2 ** 9   # ITU-T H.264 Table A-1, level 5.1 motion-vector range: 2048 and 512 px
 INPUT = "X"
 
 
@@ -109,7 +109,7 @@ def check_graph(g: Graph) -> None:
         assert L.active.shape == (g.n_mb,)
         assert L.name not in names, f"duplicate picture name {L.name}"
         names.add(L.name)
-    assert len(g.regions) == 12
+    assert len(g.regions) == len(conf.CLASSES)
     for r in g.regions:
         assert len(r) > 0 and r.max() < g.n_mb
     # every frame but the last is a reference picture, so every one of them must be read later (an unread one
@@ -165,13 +165,13 @@ def pixel_maps(g: Graph, L: Layer) -> Tuple[np.ndarray, ...]:
 
 
 def region_mask(g: Graph) -> np.ndarray:
-    """(12, H*W) float mask: pixel p counts for class k when its MB is in region k."""
-    m = np.zeros((12, g.H, g.W), np.float32)
+    """(classes, H*W) float mask: pixel p counts for class k when its MB is in region k."""
+    m = np.zeros((len(conf.CLASSES), g.H, g.W), np.float32)
     for k, r in enumerate(g.regions):
         for mb in r:
             y, x = (mb // g.mbw) * MB, (mb % g.mbw) * MB
             m[k, y:y + MB, x:x + MB] = 1.0
-    return m.reshape(12, -1)
+    return m.reshape(len(conf.CLASSES), -1)
 
 
 def input_canvas(g: Graph, feats: torch.Tensor) -> torch.Tensor:

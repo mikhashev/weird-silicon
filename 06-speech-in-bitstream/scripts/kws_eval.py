@@ -64,7 +64,7 @@ def answers(scores):
     return scores.argmax(1), (scores == top).sum(1) > 1
 
 
-def confusion(y, pred, tie, n=12):
+def confusion(y, pred, tie, n=len(CLASSES)):
     m = np.zeros((n, n + 1), np.int64)          # last column: ties
     for t, p, ti in zip(y, pred, tie):
         m[t, n if ti else p] += 1
@@ -162,7 +162,7 @@ def main():
             "balanced12_acc_ties_by_class_order": float((r["pred"] == y).mean()),
             "full_list11_acc": float(r["full_right"].mean()),
             "full_list11_tie_share": float(r["full_tie"].mean()),
-            "per_word": [float(r["right"][y == c].mean()) for c in range(12)],
+            "per_word": [float(r["right"][y == c].mean()) for c in range(len(CLASSES))],
             "confusion_with_tie_column": confusion(y, r["pred"], r["tie"]).tolist(),
             "val_without_0_255_limits": r["noclip_val"],
         } for r in runs],
@@ -170,7 +170,7 @@ def main():
                     "val_acc": jmeta.get("val_acc_chosen", jmeta.get("val_accuracy")),
                     "speech11_acc": float(right_b[speech].mean()), "balanced12_acc": float(right_b.mean()),
                     "full_list11_acc": float((pbf == yf).mean()), "ties": int(tb.sum()),
-                    "per_word": [float(right_b[y == c].mean()) for c in range(12)],
+                    "per_word": [float(right_b[y == c].mean()) for c in range(len(CLASSES))],
                     "confusion": confusion(y, pb, np.zeros_like(tb)).tolist(), "parameters": int(W.size + b.size)},
         "labels": {"silence": "the test silence clips come from 39.9 s of noise, about 40 independent samples",
                    "ties": "a tie at the top is a wrong answer for the network; Worse is read with the tie share"},

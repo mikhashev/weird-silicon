@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kws_carrier as kc  # noqa: E402
 
 
-def random_graph(seed, W=64, H=48, n_layers=6):
+def random_graph(seed, W=4 * kc.MB, H=3 * kc.MB, n_layers=6):
     rng = np.random.default_rng(seed)
     g_mbw, g_rows = W // 16, H // 16
     n_mb = g_mbw * g_rows
@@ -36,13 +36,13 @@ def random_graph(seed, W=64, H=48, n_layers=6):
                      e0=rng.integers(0, 16, n_mb), e1=rng.integers(0, 16, n_mb),
                      mv0=rng.integers(-24, 25, (n_mb, 2)), mv1=rng.integers(-24, 25, (n_mb, 2)),
                      active=np.ones(n_mb, bool))
-        L.init = {"w0": rng.integers(-48, 49, (g_rows, 16)).astype(np.float32),
-                  "w1": rng.integers(-48, 49, (g_rows, 16)).astype(np.float32),
+        L.init = {"w0": rng.integers(-kc.W_MAX, kc.W_MAX + 1, (g_rows, 16)).astype(np.float32),
+                  "w1": rng.integers(-kc.W_MAX, kc.W_MAX + 1, (g_rows, 16)).astype(np.float32),
                   "o0": rng.integers(-128, 128, (g_rows, 16)).astype(np.float32),
                   "o1": rng.integers(-128, 128, (g_rows, 16)).astype(np.float32)}
         layers.append(L)
         names.append(L.name)
-    regions = [np.array([k % n_mb]) for k in range(12)]
+    regions = [np.array([k % n_mb]) for k in range(len(kc.conf.CLASSES))]
     return kc.Graph(name=f"random{seed}", W=W, H=H, layers=layers, in_x0=0, in_y0=0, pad_x=0, pad_y=0,
                     regions=regions)
 

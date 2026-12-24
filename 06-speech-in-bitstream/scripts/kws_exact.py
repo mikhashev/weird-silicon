@@ -44,9 +44,9 @@ def decode(stream: bytes, W: int, H: int, decoder: str):
                             "-pix_fmt", "gray", "-"], capture_output=True)
     se = r.stderr.decode("utf-8", "replace")
     if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg {decoder} exit {r.returncode}: {se[-400:]}")
+        raise RuntimeError(f"ffmpeg {decoder} exit {r.returncode}: {se[-300:]}")
     if decoder != "cuda" and se.strip():
-        raise RuntimeError(f"ffmpeg {decoder} printed errors: {se[-400:]}")
+        raise RuntimeError(f"ffmpeg {decoder} printed errors: {se[-300:]}")
     if decoder == "cuda":
         if "Failed setup for format cuda" in se or "CUDA_ERROR" in se or not (
                 "pix_fmt: cuda" in se and "NVDEC capabilities" in se):

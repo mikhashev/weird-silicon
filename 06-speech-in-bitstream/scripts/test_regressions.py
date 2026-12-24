@@ -14,6 +14,11 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   exit_baseline      baseline.py exits non-zero when the reference hashes or the audit fail
   exit_kws_exact     kws_exact.py exits non-zero when a clip is not bit-exact
   exit_judge_b       kws_judge_b.py exits non-zero when its chosen lambda did not converge
+  check_catches_planted  the tree's own conf.py check flags every planted violation that a static check can see
+                     (machine places written six ways, a marker abused, a file that does not parse, class lists over
+                     several lines and in .json, a copied setting string, seed, count; Zcode team chat 206)
+  resume_keeps_best_float  an interrupted run resumed with --resume keeps the best float state (Anti team chat 205)
+  hook_refuses_bad_commit  the tree's hooks refuse a commit that adds a machine place (Mike team chat 208)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -38,6 +43,7 @@ OLD_STAGE2 = "123a95a"      # the pushed state the outside review read
 OLD_STAGE3 = "5d52f9d"      # stage 3 code before the review fixes
 OLD_JUDGE = "7b1601a"       # kws_judge_b.py before the convergence gate (Zcode #187)
 OLD_CONF = "dac5ce7"        # before settings.json / local.json (Mike team chat 198)
+OLD_REVIEW2 = "80cbb9f"     # before the fixes of the reviews in team chat 205-206 and the hooks of team chat 208
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -207,6 +213,108 @@ try:
 except SystemExit as e:
     code = e.code if isinstance(e.code, int) else 1
 verdict(code != 0, f"exit code {code} with the chosen lambda stopped at max_iter")
+'''),
+    "check_catches_planted": (OLD_REVIEW2, PRELUDE + r'''
+import importlib, shutil
+exp = scripts_dir.parent
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+S = json.loads((exp / "settings.json").read_text())
+cls = json.loads((exp / "settings.json").read_text())["data"]["targets"][:3]
+bs = chr(92)
+drive = "C" + ":" + "/" + "Users/someone/state.json"
+planted = {
+  "drive":      f'p = "{drive}"',
+  "env":        'h = os.environ["USER' + 'PROFILE"]',
+  "expand_vars": 'h = os.path.expand' + 'vars("%LOCAL' + 'APPDATA%")',
+  "getcwd":     'h = os.get' + 'cwd()',
+  "home":       'p = "/ho' + 'me/someone/kws"',
+  "unc":        'p = r"' + bs * 2 + 'server' + bs + 'share' + bs + 'x"',
+  "marker":     f'q = "{drive}"  # check: ' + 'pattern definition',
+  "seed":       f'SEED = {S["data"]["seed"]}',
+  "nfft":       f'N = {S["features"]["nfft"]}',
+  "n_mel":      f'M = {S["features"]["n_mel"]}',
+  "count":      f'K = {len(S["data"]["targets"]) + len(S["data"]["extra_classes"])}',
+  "noise_dir":  f'd = "{S["data"]["noise_dir"]}"',
+  "folder":     f'x = "{exp.name}"',
+}
+lines = ["import os"] + list(planted.values()) + ["cls = ["] + [f'    "{c}",' for c in cls] + ["]"]
+(scripts_dir / "kws_planted.py").write_text("\n".join(lines) + "\n")
+(scripts_dir / "kws_broken.py").write_text("def broken(:\n    return 1\n")
+(scripts_dir / "planted.json").write_text(json.dumps({"classes": cls}))
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    tree_conf.check(exp)
+out = buf.getvalue().splitlines()
+hit = lambda f, ln: any(o.startswith(f"scripts/{f}:{ln}:") for o in out)
+missed = [k for i, k in enumerate(planted, start=2) if not hit("kws_planted.py", i)]
+if not any(o.startswith("scripts/kws_planted.py:") and "class list" in o for o in out):
+    missed.append("class list over several lines")
+if not any(o.startswith("scripts/kws_broken.py:") for o in out):
+    missed.append("a file that does not parse")
+if not any(o.startswith("scripts/planted.json:") for o in out):
+    missed.append("class list in .json")
+n = len(planted) + 3
+verdict(not missed, f"caught {n - len(missed)} of {n}" + (f"; missed: {', '.join(missed)}" if missed else ""))
+'''),
+    "resume_keeps_best_float": (OLD_REVIEW2, PRELUDE + r'''
+import kws_train as K
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+nm, nf = 40, 98
+try:
+    import conf as _c
+    nm, nf = _c.S["features"]["n_mel"], _c.S["features"]["n_frames"]
+except Exception:
+    pass
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, nm, nf)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+calls = {"exact": 0, "float": 0}
+class Interrupt(Exception):
+    pass
+def acc(model, g, x, y, batch, mode="exact"):
+    if mode in calls:
+        calls[mode] += 1
+    if mode == "exact" and calls["exact"] == 3:
+        raise Interrupt()                      # the run stops before its third evaluation (step 4)
+    a = {1: 0.2, 2: 0.9}.get(calls["float"], 0.3) if mode == "float" else 0.1   # float best at step 2
+    return {"acc": a, "tie_share": 0.0, "acc_ties_by_class_order": a, "per_class": [a] * 12}
+K.accuracy_exact = acc
+args = ["kws_train.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu", "--steps-float", "4",
+        "--steps-qat", "2", "--batch", "2", "--eval-every", "2", "--eval-batch", "8"]
+sys.argv = args
+try:
+    K.main()
+except Interrupt:
+    pass
+run = work / "out" / "v0_seed0"
+sys.argv = args + ["--resume", str(run / "checkpoint.pt")]
+K.main()
+bf = torch.load(run / "best_float.pt", map_location="cpu")
+verdict(bf["step"] == 2, f"best_float.pt is from step {bf['step']} (the best float evaluation was step 2)")
+'''),
+    "hook_refuses_bad_commit": (OLD_REVIEW2, PRELUDE + r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+repo = pathlib.Path(tempfile.mkdtemp())
+shutil.copytree(exp, repo / exp.name)
+shutil.copytree(codec, repo / codec.name)
+g = lambda *a: sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      capture_output=True, text=True)
+g("init", "-q")
+g("add", "-A")
+g("commit", "-q", "--no-verify", "-m", "chore: base")
+if (repo / exp.name / "hooks").is_dir():
+    g("config", "core.hooksPath", f"{exp.name}/hooks")
+bad = repo / exp.name / "scripts" / "kws_bad.py"
+bad.write_text('LEASE = "' + "C" + ":" + "/" + 'Users/someone/lease.json"\n')
+g("add", "-A")
+r = g("commit", "-q", "-m", "feat(speech): add a file")
+verdict(r.returncode != 0, ("refused: " + (r.stderr.strip().splitlines() or ["?"])[-1][:80]) if r.returncode
+        else "the commit with a machine place went through")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

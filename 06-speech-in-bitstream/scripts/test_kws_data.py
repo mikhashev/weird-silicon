@@ -87,7 +87,7 @@ def test_tones_and_zero():
         db = [10 * np.log10(F.mel_power_batch(s)[0, band].mean() / F.REF_POWER) for s in (hi, mid, lo)]
         full_db.append(db[0])
         assert F.features_batch(hi)[0, band].min() >= 254, (band, db[0])
-        assert abs((db[0] - db[2]) - 40) < 0.2 and abs((db[1] - db[2]) - 20) < 0.2, (band, db)
+        assert abs((db[0] - db[2]) - 2 * 20) < 0.2 and abs((db[1] - db[2]) - 20) < 0.2, (band, db)   # 1 : 0.1 : 0.01 in amplitude
         val = F.features_batch(lo)[0, band]
         assert abs(float(val.mean()) - (db[2] + 80) * 255 / 80) <= 1.0
         low_vals.append(int(np.rint(val.mean())))
@@ -99,10 +99,10 @@ def test_tones_and_zero():
 
 def test_mel_filters():
     fb = F.MEL_FB
-    assert fb.shape == (40, 257) and (fb >= 0).all() and fb.max() <= 1.0
+    assert fb.shape == (F.NMEL, F.NBINS) and (fb >= 0).all() and fb.max() <= 1.0
     cover = (fb > 0).sum(axis=1)
     assert (cover > 0).all()
-    for i in range(40):  # the continuous triangle peaks at exactly 1 at its centre edge
+    for i in range(F.NMEL):  # the continuous triangle peaks at exactly 1 at its centre edge
         lo, mid, hi = F.MEL_EDGES_HZ[i:i + 3]
         assert min((mid - lo) / (mid - lo), (hi - mid) / (hi - mid)) == 1.0
     print("    lowest 6 filters, bins (Hz) and largest sampled weight:")
@@ -170,10 +170,10 @@ def test_manifest_and_features_on_fake_data():
             meta = F.build_part(root, a, part, d / "feats", hashes_path=d / "h1.txt" if part == "train" else None)
             y = np.load(d / "feats" / f"{part}_y.npy")
             assert meta["count"] == len(y) and len(np.load(d / "feats" / f"{part}_spk.npy")) == len(y)
-            assert np.bincount(y).tolist() == ([3] * 10 + [6, 20] if part == "train" else [3] * 12)
+            assert np.bincount(y).tolist() == ([3] * 10 + [6, 20] if part == "train" else [3] * len(conf.CLASSES))
         assert raises(SystemExit, lambda: F.build_part(root, a, "test", d / "feats"))
         assert not (d / "feats" / "test_x.npy").exists()
-        assert F.build_part(root, a, "test", d / "feats", open_test=True)["count"] == 48
+        assert F.build_part(root, a, "test", d / "feats", open_test=True)["count"] == 4 * len(conf.CLASSES)
 
         full = a["parts"]["test_full"]["entries"]
         listed = sorted(M.read_list(root / M.TEST_LIST))
@@ -193,14 +193,14 @@ def test_manifest_and_features_on_fake_data():
 
 
 def test_judge_b():
-    assert J.NPARAM == 12 * 3920 + 12 == 47052
+    assert J.NPARAM == len(conf.CLASSES) * (F.NMEL * F.NFRAMES + 1)
     _j = conf.S["judge_b"]
     assert len(J.LAMBDAS) == _j["lambda_count"] and J.LAMBDAS[0] == 10.0 ** _j["lambda_log10_from"]
     assert J.choose([0.5, 0.9, 0.9, 0.1], [1, 2, 3, 4]) == 2
     rng = np.random.default_rng(2)
 
     def make(per_class):
-        y = np.repeat(np.arange(12), per_class)
+        y = np.repeat(np.arange(len(conf.CLASSES)), per_class)
         x = rng.integers(0, 60, size=(len(y), F.NMEL, F.NFRAMES)).astype(np.uint8)
         for i, c in enumerate(y):
             x[i, c * 3:c * 3 + 3] += 150
@@ -215,9 +215,9 @@ def test_judge_b():
         lambdas = [1e-4, 1e-2, 1.0]
         solver = dict(J.SOLVER, max_iter=50)
         res = J.run(d, d / "out", lambdas=lambdas, solver=solver, log=lambda *_: None)
-        assert res["chosen_lambda"] in lambdas and res["val_accuracy"] > 0.95 and res["parameters"] == 47052
+        assert res["chosen_lambda"] in lambdas and res["val_accuracy"] > 0.95 and res["parameters"] == J.NPARAM
         W, b = np.load(d / "out" / "judge_b_W.npy"), np.load(d / "out" / "judge_b_b.npy")
-        assert W.shape == (12, 3920) and b.shape == (12,)
+        assert W.shape == (len(conf.CLASSES), F.NMEL * F.NFRAMES) and b.shape == (len(conf.CLASSES),)
         J.run(d, d / "out2", lambdas=lambdas, solver=solver, log=lambda *_: None)
         assert np.array_equal(W, np.load(d / "out2" / "judge_b_W.npy"))
         print(f"    chosen lambda {res['chosen_lambda']:g}, val accuracy {res['val_accuracy']:.3f}")
