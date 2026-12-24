@@ -49,8 +49,11 @@ PASS  resume_continues_exactly
 PASS  commitmsg_accepts_merge
       old 8ec7823: exit 10  VIOLATED: refused: commit-msg: first line must be 'type(scope): subject' with type in ['feat', 'fix
       new HEAD: exit 0  HOLDS: accepted
+PASS  check_scans_recorded_text
+      old 3a68d4f: exit 10  VIOLATED: missed: results/planted.log, results/planted_result.json, scrub of this machine's places
+      new HEAD: exit 0  HOLDS: flagged and scrubbed
 PASS  no_hardcoding
       old dac5ce7: exit 10  VIOLATED: 119 finding(s)
       new HEAD: exit 0  HOLDS: 0 finding(s)
 
-18/18 regression checks behave as required (caught on the old code, hold on the new)
+19/19 regression checks behave as required (caught on the old code, hold on the new)
