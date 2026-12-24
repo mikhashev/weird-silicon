@@ -36,7 +36,7 @@ def check_lease(path=LEASE):
         lease = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise SystemExit(f"refusing: cannot read the card lease {path}: {e}")
-    if lease.get("free") is False:
+    if not lease.get("free"):
         raise SystemExit(f"refusing: the card is taken. holder: {lease.get('holder')}; holders: {lease.get('holders')}")
 
 

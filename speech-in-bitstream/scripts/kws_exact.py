@@ -27,6 +27,7 @@ import kws_carrier as kc  # noqa: E402
 import kws_graph  # noqa: E402
 from kws_train import card_holder  # noqa: E402
 
+# sw and cuvid run with -v error and must print nothing; cuda needs the verbose log for the GPU gate
 DECODERS = {"sw": (["-threads", "1"], []),
             "cuvid": (["-c:v", "h264_cuvid"], ["-fps_mode", "passthrough"]),
             "cuda": (["-hwaccel", "cuda", "-threads", "4"], [])}
@@ -37,11 +38,14 @@ def decode(stream: bytes, W: int, H: int, decoder: str):
     with tempfile.TemporaryDirectory() as d:
         p = pathlib.Path(d) / "s.h264"
         p.write_bytes(stream)
-        r = subprocess.run(["ffmpeg", "-v", "verbose", *pre, "-i", str(p), *post, "-f", "rawvideo",
+        r = subprocess.run(["ffmpeg", "-v", "verbose" if decoder == "cuda" else "error", *pre, "-i", str(p), *post,
+                            "-f", "rawvideo",
                             "-pix_fmt", "gray", "-"], capture_output=True)
     se = r.stderr.decode("utf-8", "replace")
     if r.returncode != 0:
         raise RuntimeError(f"ffmpeg {decoder} exit {r.returncode}: {se[-400:]}")
+    if decoder != "cuda" and se.strip():
+        raise RuntimeError(f"ffmpeg {decoder} printed errors: {se[-400:]}")
     if decoder == "cuda":
         if "Failed setup for format cuda" in se or "CUDA_ERROR" in se or not (
                 "pix_fmt: cuda" in se and "NVDEC capabilities" in se):
@@ -74,6 +78,8 @@ def main():
     model = kc.Carrier(g)
     model.load_state_dict(ck["state"])
     tables = model.int_tables()
+    for k, v in tables.items():
+        assert np.array_equal(v, ck["tables"][k].cpu().numpy()), f"table {k} differs from the checkpoint"
     bframes, _ = kc.compile_plan(g, tables)
     header = kc.stream_header(g)
     x = np.load(pathlib.Path(a.feats) / f"{a.part}_x.npy")

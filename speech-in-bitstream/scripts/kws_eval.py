@@ -44,6 +44,8 @@ def net_scores(ck_path, x_u8, dev, batch=128):
     model = kc.Carrier(g).to(dev)
     model.load_state_dict(ck["state"])
     model.eval()
+    for k, v in model.int_tables().items():      # the tables evaluated are the ones the run saved
+        assert np.array_equal(v, ck["tables"][k].cpu().numpy()), f"{ck_path}: table {k} differs from the checkpoint"
     out = []
     with torch.no_grad():
         for i in range(0, len(x_u8), batch):
@@ -99,6 +101,12 @@ def main():
     a = ap.parse_args()
     if not a.open_test:
         raise SystemExit("refused: this reads the test part, once, in the final step; pass --open-test")
+    if a.device == "cuda":
+        from kws_train import card_holder
+        holder = card_holder()
+        if holder:
+            raise SystemExit(f"refused: the GPU card is held ({holder}); nothing was run")
+        torch.cuda.set_per_process_memory_fraction(0.28, 0)
     dev = torch.device(a.device)
     fd = pathlib.Path(a.feats)
     x, y = np.load(fd / "test_x.npy"), np.load(fd / "test_y.npy")

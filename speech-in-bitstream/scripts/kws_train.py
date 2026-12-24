@@ -82,6 +82,9 @@ def main():
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--eval-batch", type=int, default=128)
     ap.add_argument("--aug-shift", type=int, default=0, help="random time shift in frames (0 = off)")
+    ap.add_argument("--lr-scale", type=float, default=0.01, help="learning rate of the logit scale (own group)")
+    ap.add_argument("--subset", type=int, default=0,
+                    help="overfit check: train on N class-balanced training clips and report accuracy on them")
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     ap.add_argument("--gpu-frac", type=float, default=0.28)
     ap.add_argument("--deterministic", action="store_true", help="deterministic CUDA index backward (slower)")
@@ -108,6 +111,13 @@ def main():
     vx = torch.from_numpy(np.load(fd / "val_x.npy")).to(dev)
     vy = torch.from_numpy(np.load(fd / "val_y.npy")).to(dev)
     assert tx.dtype == torch.uint8 and tx.shape[1:] == (40, 98), tx.shape
+    if a.subset:
+        gen = np.random.default_rng(a.seed)
+        yy = ty.cpu().numpy()
+        keep = np.concatenate([gen.choice(np.nonzero(yy == c)[0], size=a.subset // 12, replace=False)
+                               for c in range(12)])
+        keep = torch.from_numpy(np.sort(keep)).to(dev)
+        tx, ty = tx[keep], ty[keep]
     counts = torch.bincount(ty, minlength=12)
     assert (counts > 0).all(), f"a class has no training clip: {counts.tolist()}"
     order = torch.argsort(ty)
@@ -119,6 +129,7 @@ def main():
     params = kc.parameter_count(g)
     step0 = 0
     best = {"acc": -1.0}
+    best_float = {"acc": -1.0}
     if a.resume:
         ck = torch.load(a.resume, map_location=dev)
         model.load_state_dict(ck["state"])
@@ -137,9 +148,14 @@ def main():
         with torch.no_grad():
             ev = accuracy_exact(model, g, vx, vy, a.eval_batch)
             evf = accuracy_exact(model, g, vx, vy, a.eval_batch, mode="float")
+            evs = accuracy_exact(model, g, tx, ty, a.eval_batch) if a.subset else None
         model.train()
         rec = {"step": step, "phase": ph, "loss": loss_v, "val": ev, "val_float": evf,
-               "sec_per_step": (time.time() - t0) / max(1, step - step0)}
+               "sec_per_step": (time.time() - t0) / max(1, step - step0),
+               "peak_vram_gb": (torch.cuda.max_memory_allocated() / 2**30) if dev.type == "cuda" else None}
+        if evs is not None:
+            rec["train_subset"] = evs
+            print(f"  train subset ({len(ty)} clips) int acc {evs['acc']:.4f}", flush=True)
         log.write(json.dumps(rec) + "\n")
         log.flush()
         print(f"step {step} {ph} loss {loss_v} val int {ev['acc']:.4f} float {evf['acc']:.4f} "
@@ -147,6 +163,9 @@ def main():
         new_best = ev["acc"] > best["acc"]
         if new_best:
             best = dict(ev, step=step, phase=ph)
+        if ph in ("init", "float") and evf["acc"] > best_float["acc"]:
+            best_float.update(acc=evf["acc"], step=step)
+            torch.save({"state": model.state_dict(), "step": step}, out / "best_float.pt")
         ck = {"state": model.state_dict(), "step": step, "graph": a.graph, "seed": a.seed, "best": best,
               "tables": {k: torch.from_numpy(v).to(torch.int32) for k, v in model.int_tables().items()},
               "args": vars(a)}
@@ -166,9 +185,15 @@ def main():
             base = a.lr_float if ph == "float" else a.lr_qat
             n_ph = max(1, a.steps_float if ph == "float" else a.steps_qat)
             s_ph = 0 if ph == "float" else a.steps_float
-            opt = torch.optim.Adam(model.parameters(), lr=base)   # optimizer state is not restored on --resume
-        for gr in opt.param_groups:                                  # cosine decay within the phase
-            gr["lr"] = base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph))
+            if ph == "qat" and (out / "best_float.pt").exists() and step == a.steps_float:
+                # QAT starts from the best float state on validation, not from the last float step (Anti #181)
+                model.load_state_dict(torch.load(out / "best_float.pt", map_location=dev)["state"])
+                print(f"qat starts from the best float state (step {best_float.get('step')})", flush=True)
+            tables = [model.w0, model.o0, model.w1, model.o1]
+            # the logit scale has its own small rate: at the tables' rate it would blow the logits up (Anti #181)
+            opt = torch.optim.Adam([{"params": tables, "lr": base}, {"params": [model.log_scale], "lr": a.lr_scale}])
+        gr = opt.param_groups[0]                                     # cosine decay of the tables' rate
+        gr["lr"] = base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph))
         cls = torch.randint(0, 12, (a.batch,), device=dev)
         pick = order[start[cls] + (torch.rand(a.batch, device=dev) * counts[cls]).long()]
         xb = shift_time(tx[pick], a.aug_shift)
@@ -179,6 +204,8 @@ def main():
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
         opt.step()
+        with torch.no_grad():
+            model.log_scale.clamp_(0.0, float(np.log(100.0)))
 
         last = step == total - 1
         if (step + 1) % a.eval_every == 0 or last:
@@ -195,7 +222,7 @@ def main():
     model.eval()
     with torch.no_grad():
         noclip = accuracy_exact(model, g, vx, vy, a.eval_batch, mode="noclip")
-    res = {"graph": a.graph, "seed": a.seed, "parameters_in_use": params, "best_val": best,
+    res = {"graph": a.graph, "seed": a.seed, "parameters_in_use": params, "best_val": best, "best_float": best_float,
            "val_noclip_at_best": noclip, "args": vars(a), "minutes": (time.time() - t0) / 60}
     (out / "result.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     print(f"best val acc {best['acc']:.4f} at step {best.get('step')}; without the 0..255 limits "

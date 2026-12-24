@@ -147,11 +147,9 @@ def readout_layers(names: List[str], feat_pic: str, n_feat: int, rng) -> List[La
     return out
 
 
-def graph_v0(seed: int = 0) -> Graph:
-    rng = np.random.default_rng(seed)
+def conv_stack(n_conv: int, rng) -> List[Layer]:
+    """stem + (n_conv - 1) residual two-input layers (see module doc)."""
     layers: List[Layer] = []
-
-    # stem: 30 different two-tap filters of the input
     offs = [(dx, dy) for dy in (-2, -1, 0, 1, 2) for dx in (-3, -2, -1, 0, 1, 2, 3) if (dx, dy) != (0, 0)]
     offs = sorted(offs, key=lambda d: (abs(d[0]) + abs(d[1]), d))[:C]
 
@@ -162,10 +160,9 @@ def graph_v0(seed: int = 0) -> Graph:
 
     layers.append(conv_layer("c1", INPUT, INPUT, [(None, (0, 0))] * C, [(None, offs[c]) for c in range(C)],
                              stem_init))
-
     partner = [lambda tx, ty: ((tx + 1) % GX, ty), lambda tx, ty: (tx, (ty + 1) % GY),
                lambda tx, ty: ((tx + 3) % GX, ty), lambda tx, ty: (tx, (ty + 2) % GY)]
-    for l in range(2, 25):
+    for l in range(2, n_conv + 1):
         k = l - 2
         prev = layers[-1].name
         if k % 2 == 0:
@@ -188,12 +185,16 @@ def graph_v0(seed: int = 0) -> Graph:
                                  # identity + a small partner term; the offset cancels the partner's mean (~127)
                                  lambda c, j, sign=sign: (32.0, -4.0 * sign[c, j] * 127 / 32, 4.0 * sign[c, j],
                                                           -4.0 * sign[c, j] * 127 / 32)))
+    return layers
 
+
+def graph_v0(seed: int = 0) -> Graph:
+    rng = np.random.default_rng(seed)
+    layers = conv_stack(24, rng)
     # time pooling 7 -> 4 -> 2 -> 1 block columns
     layers.append(pool_layer("p1", layers[-1].name, 4, 7))
     layers.append(pool_layer("p2", "p1", 2, 4))
     layers.append(pool_layer("p3", "p2", 1, 2))
-
     names = [f"r{t}" for t in range(1, 6)]
     layers.extend(readout_layers(names, "p3", C * TH, rng))
     regions = [np.array([_mb(j, k) for j in range(16)]) for k in range(N_CLASS)]
@@ -203,13 +204,81 @@ def graph_v0(seed: int = 0) -> Graph:
     return g
 
 
-GRAPHS = {"v0": graph_v0}
+def spread_readout(names: List[str], feat_pic: str, feat_xy, n_feat: int, per_word: int, rng):
+    """readout whose chains fill all 16 rows: slot (row r, entry j) sits at MB (j, r); word k owns slots
+    k*per_word .. (k+1)*per_word - 1 (so its chains lie in several rows, each row's table serving several words).
+    Layer 0: chain i of a word reads features 2i, 2i+1; layer t >= 1: itself (L0 entry 0, identity) + feature
+    2*per_word + (t-1)*per_word + i (mod n_feat)."""
+    slots = [(r, j) for r in range(H_MB) for j in range(N_ENTRY)]
+    assert N_CLASS * per_word <= len(slots)
+    out = []
+    for t, name in enumerate(names):
+        a = _empty(W_MB * H_MB)
+        ini = _init(H_MB)
+        for k in range(N_CLASS):
+            for i in range(per_word):
+                r, j = slots[k * per_word + i]
+                m = _mb(j, r)
+                px, py = j * MB, r * MB
+                if t == 0:
+                    x0, y0 = feat_xy(2 * i % n_feat)
+                    a["mv0"][m] = (x0 - px, y0 - py)
+                    a["e0"][m] = j
+                    f1 = (2 * i + 1) % n_feat
+                    ini["w0"][r, j] = rng.normal(0, 4)
+                    ini["o0"][r, j] = ini["o1"][r, j] = 64.0
+                else:
+                    a["mv0"][m] = (0, 0)
+                    a["e0"][m] = 0
+                    ini["w0"][r, 0] = 32.0
+                    f1 = (2 * per_word + (t - 1) * per_word + i) % n_feat
+                x1, y1 = feat_xy(f1)
+                a["mv1"][m] = (x1 - px, y1 - py)
+                a["e1"][m] = j
+                ini["w1"][r, j] = rng.normal(0, 4)
+                a["active"][m] = True
+        L = Layer(name=name, ref0=feat_pic if t == 0 else names[t - 1], ref1=feat_pic, **a)
+        L.init = ini
+        out.append(L)
+    regions = [np.array([_mb(slots[k * per_word + i][1], slots[k * per_word + i][0]) for i in range(per_word)])
+               for k in range(N_CLASS)]
+    return out, regions
+
+
+def graph_v1(seed: int = 0) -> Graph:
+    """v1: keeps two time positions to the readout (review 2026-12-24: v0 averages time away before it).
+    22 convolution layers as v0, time pooling 7 -> 4 -> 2 block columns, so 180 features (30 channels x 2 time
+    halves x 3 frequency blocks); 8 readout layers, 21 chains per word spread over all 16 rows, each chain reading
+    2 + 7 features: 189 weighted reads per word (the last 9 repeat features)."""
+    rng = np.random.default_rng(seed)
+    layers = conv_stack(22, rng)
+    layers.append(pool_layer("p1", layers[-1].name, 4, 7))
+    layers.append(pool_layer("p2", "p1", 2, 4))
+
+    def feat_xy(f):            # f = c * 6 + time block * 3 + frequency block
+        c, rem = divmod(f, 2 * TH)
+        tb, b = divmod(rem, TH)
+        ox, oy = _tile_origin(c)
+        return ox + tb * MB, oy + b * MB
+
+    names = [f"r{t}" for t in range(1, 9)]
+    ro, regions = spread_readout(names, "p2", feat_xy, C * 2 * TH, 21, rng)
+    layers.extend(ro)
+    g = Graph(name="v1", W=W_MB * MB, H=H_MB * MB, layers=layers, in_x0=0, in_y0=0, pad_x=PAD_X, pad_y=PAD_Y,
+              regions=regions, notes="kws_graph.py graph_v1 docstring")
+    assert len(layers) == 32
+    return g
+
+
+GRAPHS = {"v0": graph_v0, "v1": graph_v1}
 
 
 if __name__ == "__main__":
     import kws_carrier as kc
-    g = graph_v0()
-    kc.check_graph(g)
-    per_layer = [2 * (len(a) + len(b)) for a, b in kc.used_entries(g)]
-    print(f"graph {g.name}: {len(g.layers)} B-frames, canvas {g.W}x{g.H}, parameters in use {kc.parameter_count(g)}")
-    print("per layer:", per_layer)
+    for name, fn in GRAPHS.items():
+        g = fn()
+        kc.check_graph(g)
+        per_layer = [2 * (len(a) + len(b)) for a, b in kc.used_entries(g)]
+        print(f"graph {g.name}: {len(g.layers)} B-frames, canvas {g.W}x{g.H}, parameters in use "
+              f"{kc.parameter_count(g)}, region MBs per word {[len(r) for r in g.regions][:1]}")
+        print("  per layer:", per_layer)

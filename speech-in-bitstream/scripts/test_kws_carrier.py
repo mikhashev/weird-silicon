@@ -116,10 +116,10 @@ def test_graph_rejects_unread_frame():
     raise AssertionError("an unread reference frame was accepted")
 
 
-def check_v0():
-    """the full v0 graph (32 frames, 768x256), its init weights jittered, on a random canvas."""
+def check_graph_stream(name):
+    """a full graph (32 frames, 768x256), its init weights jittered, on a random canvas."""
     import kws_graph
-    g = kws_graph.graph_v0(seed=0)
+    g = kws_graph.GRAPHS[name](seed=0)
     model = kc.Carrier(g)
     with torch.no_grad():
         for p in (model.w0, model.w1):
@@ -132,13 +132,13 @@ def check_v0():
     ref = kc.simulate_plan(g, plan, canvas)
     ours = model.frames_int(x)
     for i, (a_, b_) in enumerate(zip(ours, ref)):
-        assert np.array_equal(a_, b_), f"v0 frame {i} differs from sim_b_frame"
-    out = {"graph": "v0", "frames": len(ref), "bytes": len(data), "params": kc.parameter_count(g)}
+        assert np.array_equal(a_, b_), f"{name} frame {i} differs from sim_b_frame"
+    out = {"graph": name, "frames": len(ref), "bytes": len(data), "params": kc.parameter_count(g)}
     if shutil.which("ffmpeg"):
         dec = decode_ffmpeg(kc.stream_header(g) + kc.idr_bytes(canvas) + data, g.W, g.H)
         assert dec.shape[0] == len(ref)
         for i in range(dec.shape[0]):
-            assert np.array_equal(dec[i], ref[i]), f"v0: ffmpeg frame {i} differs"
+            assert np.array_equal(dec[i], ref[i]), f"{name}: ffmpeg frame {i} differs"
         out["ffmpeg_sw"] = "bit-exact, all 33 frames"
     return out
 
@@ -148,5 +148,6 @@ if __name__ == "__main__":
     for s in range(4):
         print(check(s))
     print(test_graph_rejects_unread_frame())
-    print(check_v0())
+    print(check_graph_stream("v0"))
+    print(check_graph_stream("v1"))
     print("all carrier tests passed")
