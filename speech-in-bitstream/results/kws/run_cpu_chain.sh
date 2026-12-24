@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Stage 3 CPU chain (Mike team chat 191: «Да» на CPU-цепочку): manifest with hashes, features train and val,
 # judge (B) on the CPU. Nothing here reads the test part except hashing its files (section 4); no GPU.
-# Run from speech-in-bitstream/ with PY = the project's Python and D = the data build directory.
+# Run from the experiment folder with PY = the project's Python. Places come from local.json (no defaults):
+# data_root (the extracted dataset) and build_dir (outside the repository). The run of 2026-12-24 used the
+# previous form of this script, recorded in commit dac5ce7.
 set -euo pipefail
-: "${PY:?set PY}" "${D:?set D}"
+: "${PY:?set PY}"
 export CUDA_VISIBLE_DEVICES=-1
-ROOT="$D/speech_commands"
-K="$D/kws"
+ROOT="$("$PY" scripts/conf.py get data_root)"
+K="$("$PY" scripts/conf.py get build_dir)/kws"
 mkdir -p "$K/feats" "$K/judge" results/kws/logs
 "$PY" scripts/kws_manifest.py --root "$ROOT" --out results/kws/manifest.json --hashes-out "$K/file_hashes.txt" \
   2>&1 | tee results/kws/logs/manifest.log

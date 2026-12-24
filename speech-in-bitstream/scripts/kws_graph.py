@@ -24,14 +24,18 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
+import conf
 from kws_carrier import INPUT, MB, N_ENTRY, Graph, Layer
 
-W_MB, H_MB = 48, 16
-TW, TH = 7, 3                      # tile in MBs
-GX, GY = 6, 5                      # tiles across and down
-C = GX * GY                        # 30 channels
-PAD_X, PAD_Y = 7, 4                # 98 + 2*7 = 112 = 7 MBs; 40 + 2*4 = 48 = 3 MBs
-N_CLASS = 12
+_G = conf.S["graph"]
+W_MB, H_MB = _G["canvas_mb"]
+TW, TH = _G["tile_mb"]             # tile in MBs
+GX, GY = _G["grid"]                # tiles across and down
+C = GX * GY                        # channels
+PAD_X, PAD_Y = _G["pad"]           # the map plus its padding fills the tile exactly
+N_CLASS = len(conf.CLASSES)
+assert conf.S["features"]["n_frames"] + 2 * PAD_X == TW * MB and conf.S["features"]["n_mel"] + 2 * PAD_Y == TH * MB, \
+    "settings.json: the padded map does not fill a tile"
 
 
 def _tile_origin(c: int) -> Tuple[int, int]:

@@ -14,6 +14,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   exit_baseline      baseline.py exits non-zero when the reference hashes or the audit fail
   exit_kws_exact     kws_exact.py exits non-zero when a clip is not bit-exact
   exit_judge_b       kws_judge_b.py exits non-zero when its chosen lambda did not converge
+  no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
+                     registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
   qat_kws_train      kws_train.py trains through the integer arithmetic
 
@@ -35,14 +37,18 @@ PY = sys.executable
 OLD_STAGE2 = "123a95a"      # the pushed state the outside review read
 OLD_STAGE3 = "5d52f9d"      # stage 3 code before the review fixes
 OLD_JUDGE = "7b1601a"       # kws_judge_b.py before the convergence gate (Zcode #187)
+OLD_CONF = "dac5ce7"        # before settings.json / local.json (Mike team chat 198)
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import conf  # noqa: E402
 
 PRELUDE = r'''
 import os, sys, json, copy, pathlib, tempfile, types
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"   # an empty value does not hide the card here (Zcode #187)
 import numpy as np, torch
-tree = pathlib.Path(sys.argv[1])
-sys.path.insert(0, str(tree / "speech-in-bitstream" / "scripts"))
-sys.path.insert(1, str(tree / "01-silicon-bframe"))
+scripts_dir, codec = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])   # found by the harness, not named
+sys.path.insert(0, str(scripts_dir))
+sys.path.insert(1, str(codec))
 sys.dont_write_bytecode = True
 torch.manual_seed(0)
 HOLDS, VIOLATED = 0, 10
@@ -202,19 +208,47 @@ except SystemExit as e:
     code = e.code if isinstance(e.code, int) else 1
 verdict(code != 0, f"exit code {code} with the chosen lambda stopped at max_iter")
 '''),
+    "no_hardcoding": (OLD_CONF, PRELUDE + r'''
+sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+import conf as current
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = current.check(scripts_dir.parent)
+n = buf.getvalue().strip().splitlines()[-1]
+verdict(code == 0, n)
+'''),
 }
 
 
-def extract(rev: str, dest: pathlib.Path) -> None:
-    data = subprocess.run(["git", "-C", str(REPO), "archive", rev, "speech-in-bitstream/scripts",
-                           "01-silicon-bframe"], capture_output=True, check=True).stdout
+def experiment_dir(rev: str) -> str:
+    """the experiment's folder at a revision, found by its plan file (no folder name in this code)."""
+    names = subprocess.run(["git", "-C", str(REPO), "ls-tree", "-r", "--name-only", rev], capture_output=True,
+                           text=True, check=True).stdout.splitlines()
+    dirs = sorted({n.rsplit("/", 1)[0] for n in names if n.endswith("/PREREG.md") and "/" in n})
+    hits = [d for d in dirs if f"{d}/scripts/train22b.py" in names]
+    assert len(hits) == 1, f"{rev}: cannot tell the experiment folder: {hits}"
+    return hits[0]
+
+
+def extract(rev: str, dest: pathlib.Path):
+    """the experiment folder and upstream's codec at a revision -> (scripts dir, codec dir)."""
+    exp = experiment_dir(rev)
+    codec_rel = conf.S["upstream"]["codec_dir"]
+    data = subprocess.run(["git", "-C", str(REPO), "archive", rev, exp, codec_rel], capture_output=True,
+                          check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         tf.extractall(dest)
+    return dest / exp / "scripts", dest / codec_rel
 
 
-def run_check(name: str, code: str, tree: pathlib.Path) -> tuple:
-    r = subprocess.run([PY, "-c", code, str(tree)], capture_output=True, text=True, timeout=900,
-                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1"))
+def run_check(name: str, code: str, tree) -> tuple:
+    scripts_dir, codec = tree
+    r = subprocess.run([PY, "-c", code, str(scripts_dir), str(codec)], capture_output=True, text=True, timeout=900,
+                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
+                                HARNESS_SCRIPTS=str(HERE)))
     line = next((l for l in r.stdout.splitlines() if l.startswith(("HOLDS", "VIOLATED"))), "")
     return r.returncode, line or (r.stderr.strip().splitlines() or ["(no output)"])[-1]
 
@@ -229,8 +263,7 @@ def main():
             if rev not in trees:
                 p = pathlib.Path(d) / rev.replace("/", "_")
                 p.mkdir()
-                extract(rev, p)
-                trees[rev] = p
+                trees[rev] = extract(rev, p)
             return trees[rev]
         failed = 0
         rows = []

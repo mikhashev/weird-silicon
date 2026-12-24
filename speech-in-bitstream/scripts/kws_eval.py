@@ -32,10 +32,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import kws_carrier as kc  # noqa: E402
 import kws_graph  # noqa: E402
 
-CLASSES = ["yes", "no", "up", "down", "left", "right", "on", "off", "stop", "go", "unknown", "silence"]
-SILENCE = 11
-N_PERM = 100_000
-PERM_SEED = 20261224
+import conf  # noqa: E402  (registered numbers come from settings.json; the lease path from local.json)
+
+CLASSES = conf.CLASSES
+SILENCE = conf.SILENCE
+_T = conf.S["test"]
+N_PERM = _T["n_perm"]
+PERM_SEED = _T["perm_seed"]
+SUCCESS_D, ALPHA = _T["success_d"], _T["alpha"]
 
 
 def net_scores(ck_path, x_u8, dev, batch=128):
@@ -83,9 +87,9 @@ def sign_flip(d, n_perm=N_PERM, seed=PERM_SEED, chunk=10_000):
 
 
 def outcome(mean_d, p_better, p_worse):
-    if mean_d >= 0.05 and p_better <= 0.05:
+    if mean_d >= SUCCESS_D and p_better <= ALPHA:
         return "Success"
-    if mean_d <= -0.05 and p_worse <= 0.05:
+    if mean_d <= -SUCCESS_D and p_worse <= ALPHA:
         return "Worse"
     return "No difference / inconclusive"
 
@@ -102,11 +106,10 @@ def main():
     if not a.open_test:
         raise SystemExit("refused: this reads the test part, once, in the final step; pass --open-test")
     if a.device == "cuda":
-        from kws_train import card_holder
-        holder = card_holder()
+        holder = conf.card_holder()
         if holder:
             raise SystemExit(f"refused: the GPU card is held ({holder}); nothing was run")
-        torch.cuda.set_per_process_memory_fraction(0.28, 0)
+        torch.cuda.set_per_process_memory_fraction(conf.S["train"]["gpu_frac"], 0)
     dev = torch.device(a.device)
     fd = pathlib.Path(a.feats)
     x, y = np.load(fd / "test_x.npy"), np.load(fd / "test_y.npy")

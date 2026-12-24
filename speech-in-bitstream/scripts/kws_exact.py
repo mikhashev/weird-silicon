@@ -6,7 +6,7 @@ B-frames (the receiver builds the stream; a new IDR resets the DPB, team chat 69
   cuvid  NVDEC through h264_cuvid with -fps_mode passthrough
   cuda   NVDEC through -hwaccel cuda -threads 4, accepted only when the log shows it ran on the GPU (no silent
          CPU fallback, team chat 148)
-The GPU decoders refuse when ~/.dpc/state/card_lease.json says the card is held. The test parts need --open-test.
+The GPU decoders refuse when the card lease (local.json: card_lease) says the card is held. The test parts need --open-test.
 
 Usage: python scripts/kws_exact.py --ckpt RUN/best.pt --feats DIR --part val --decoder sw [--limit N] --out FILE
 """
@@ -25,12 +25,13 @@ import torch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import kws_carrier as kc  # noqa: E402
 import kws_graph  # noqa: E402
-from kws_train import card_holder  # noqa: E402
+import conf  # noqa: E402
+card_holder = conf.card_holder
 
 # sw and cuvid run with -v error and must print nothing; cuda needs the verbose log for the GPU gate
 DECODERS = {"sw": (["-threads", "1"], []),
             "cuvid": (["-c:v", "h264_cuvid"], ["-fps_mode", "passthrough"]),
-            "cuda": (["-hwaccel", "cuda", "-threads", "4"], [])}
+            "cuda": (["-hwaccel", "cuda", "-threads", str(conf.S["exact"]["nvdec_threads"])], [])}
 
 
 def decode(stream: bytes, W: int, H: int, decoder: str):
@@ -62,7 +63,7 @@ def main():
     ap.add_argument("--part", default="val", choices=["train", "val", "test", "test_full"])
     ap.add_argument("--decoder", default="sw", choices=sorted(DECODERS))
     ap.add_argument("--limit", type=int, default=0, help="first N clips only (0 = all)")
-    ap.add_argument("--chunk", type=int, default=64, help="clips per stream")
+    ap.add_argument("--chunk", type=int, default=conf.S["exact"]["chunk"], help="clips per stream")
     ap.add_argument("--out", required=True)
     ap.add_argument("--open-test", action="store_true")
     a = ap.parse_args()

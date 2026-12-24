@@ -12,24 +12,30 @@ import argparse
 import hashlib
 import json
 import pathlib
+import sys
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-SEED = 20261224
-PART_CODE = {"train": 0, "val": 1, "test": 2}
-SEED_RULE = "np.random.default_rng([20261224, part_code]); train=0, val=1, test=2; classes in order, then silence"
-TARGETS = ["yes", "no", "up", "down", "left", "right", "on", "off", "stop", "go"]
-CLASSES = TARGETS + ["unknown", "silence"]
-UNKNOWN, SILENCE = 10, 11
-NOISE_DIR = "_background_noise_"
-N_NOISE = 6
-VAL_LIST, TEST_LIST = "validation_list.txt", "testing_list.txt"
-RATE = 16000
-CLIP = 16000
-TRAIN_SILENCE = 3000
-TARBALL_SHA256 = "af14739ee7dc311471de98f5f9d2c9191b18aedfe957f4a6ff791c709868ff58"
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import conf  # noqa: E402  (every constant below comes from settings.json)
+
+_D = conf.S["data"]
+SEED = _D["seed"]
+PART_CODE = _D["part_code"]
+SEED_RULE = (f"np.random.default_rng([{SEED}, part_code]); " + ", ".join(f"{k}={v}" for k, v in PART_CODE.items())
+             + "; classes in order, then silence")
+TARGETS = _D["targets"]
+CLASSES = conf.CLASSES
+UNKNOWN, SILENCE = conf.UNKNOWN, conf.SILENCE
+NOISE_DIR = _D["noise_dir"]
+N_NOISE = _D["n_noise"]
+VAL_LIST, TEST_LIST = _D["val_list"], _D["test_list"]
+RATE = _D["rate"]
+CLIP = _D["clip"]
+TRAIN_SILENCE = _D["train_silence"]
+TARBALL_SHA256 = _D["tarball_sha256"]
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
 

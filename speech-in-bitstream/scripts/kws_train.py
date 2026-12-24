@@ -5,7 +5,7 @@ Float warm-up, then QAT through the exact integer arithmetic (straight-through),
 scores. Classes are drawn with equal probability (section 4). Validation uses the exact integer path (what the
 decoder computes) with the plan's tie rule: a tie at the top counts as a wrong answer (section 7).
 
-The card is shared: the script refuses to start when ~/.dpc/state/card_lease.json says the card is held, checks
+The card is shared: the script refuses to start when the card lease (local.json: card_lease) says it is held, checks
 again at every evaluation and, if somebody took the card, saves a checkpoint and exits with code 3 (resume with
 --resume). GPU memory is capped with --gpu-frac.
 
@@ -27,19 +27,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import kws_carrier as kc  # noqa: E402
 import kws_graph  # noqa: E402
 
-LEASE = pathlib.Path.home() / ".dpc" / "state" / "card_lease.json"
-CLASSES = ["yes", "no", "up", "down", "left", "right", "on", "off", "stop", "go", "unknown", "silence"]
+import conf  # noqa: E402  (defaults and constants come from settings.json; the lease path from local.json)
 
-
-def card_holder():
-    """None when the card is free; else a short description of who holds it."""
-    try:
-        lease = json.loads(LEASE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    if lease.get("free"):
-        return None
-    return str(lease.get("holder") or lease.get("holders") or "held")
+CLASSES = conf.CLASSES
+T = conf.S["train"]
+card_holder = conf.card_holder
 
 
 def accuracy_exact(model, g, x_u8, y, batch, mode="exact"):
@@ -74,19 +66,19 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--graph", default="v0", choices=sorted(kws_graph.GRAPHS))
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--steps-float", type=int, default=3000)
-    ap.add_argument("--steps-qat", type=int, default=3000)
-    ap.add_argument("--batch", type=int, default=64)
-    ap.add_argument("--lr-float", type=float, default=0.5)
-    ap.add_argument("--lr-qat", type=float, default=0.1)
-    ap.add_argument("--eval-every", type=int, default=500)
-    ap.add_argument("--eval-batch", type=int, default=128)
+    ap.add_argument("--steps-float", type=int, default=T["steps_float"])
+    ap.add_argument("--steps-qat", type=int, default=T["steps_qat"])
+    ap.add_argument("--batch", type=int, default=T["batch"])
+    ap.add_argument("--lr-float", type=float, default=T["lr_float"])
+    ap.add_argument("--lr-qat", type=float, default=T["lr_qat"])
+    ap.add_argument("--eval-every", type=int, default=T["eval_every"])
+    ap.add_argument("--eval-batch", type=int, default=T["eval_batch"])
     ap.add_argument("--aug-shift", type=int, default=0, help="random time shift in frames (0 = off)")
-    ap.add_argument("--lr-scale", type=float, default=0.01, help="learning rate of the logit scale (own group)")
+    ap.add_argument("--lr-scale", type=float, default=T["lr_scale"], help="learning rate of the logit scale (own group)")
     ap.add_argument("--subset", type=int, default=0,
                     help="overfit check: train on N class-balanced training clips and report accuracy on them")
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
-    ap.add_argument("--gpu-frac", type=float, default=0.28)
+    ap.add_argument("--gpu-frac", type=float, default=T["gpu_frac"])
     ap.add_argument("--deterministic", action="store_true", help="deterministic CUDA index backward (slower)")
     ap.add_argument("--card-may-be-held", action="store_true", help="skip the card-lease refusal")
     ap.add_argument("--resume", help="checkpoint.pt to continue from")
@@ -110,7 +102,7 @@ def main():
     ty = torch.from_numpy(np.load(fd / "train_y.npy")).to(dev)
     vx = torch.from_numpy(np.load(fd / "val_x.npy")).to(dev)
     vy = torch.from_numpy(np.load(fd / "val_y.npy")).to(dev)
-    assert tx.dtype == torch.uint8 and tx.shape[1:] == (40, 98), tx.shape
+    assert tx.dtype == torch.uint8 and tx.shape[1:] == (conf.S["features"]["n_mel"], conf.S["features"]["n_frames"]), tx.shape
     if a.subset:
         gen = np.random.default_rng(a.seed)
         yy = ty.cpu().numpy()
@@ -203,10 +195,10 @@ def main():
         loss = F.cross_entropy(logits, ty[pick])
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), T["grad_clip"])
         opt.step()
         with torch.no_grad():
-            model.log_scale.clamp_(0.0, float(np.log(100.0)))
+            model.log_scale.clamp_(0.0, float(np.log(T["logit_scale_max"])))
 
         last = step == total - 1
         if (step + 1) % a.eval_every == 0 or last:

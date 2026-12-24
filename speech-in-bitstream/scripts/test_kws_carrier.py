@@ -53,7 +53,7 @@ def decode_ffmpeg(stream, W, H):
         open(p, "wb").write(stream)
         r = subprocess.run(["ffmpeg", "-v", "error", "-threads", "1", "-i", p, "-f", "rawvideo",
                             "-pix_fmt", "gray", "-"], capture_output=True)
-        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-400:]
+        assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-300:]
         return np.frombuffer(r.stdout, np.uint8).reshape(-1, H, W)
 
 
@@ -125,7 +125,7 @@ def check_graph_stream(name):
         for p in (model.w0, model.w1):
             p.add_(torch.randn_like(p) * 3)
     rng = np.random.default_rng(7)
-    feats = torch.from_numpy(rng.integers(0, 256, (1, 40, 98)).astype(np.uint8))
+    feats = torch.from_numpy(rng.integers(0, 256, (1, kc.conf.S["features"]["n_mel"], kc.conf.S["features"]["n_frames"])).astype(np.uint8))
     x = kc.input_canvas(g, feats)
     canvas = x.reshape(g.H, g.W).numpy().astype(np.uint8)
     data, plan = kc.compile_plan(g, model.int_tables())

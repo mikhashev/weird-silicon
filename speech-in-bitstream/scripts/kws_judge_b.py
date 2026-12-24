@@ -2,7 +2,7 @@
 
 Fits on train, chooses the ridge weight on the balanced validation subset. It never reads the test part.
 
-Usage: python scripts/kws_judge_b.py --feats DIR --out DIR [--device cpu|cuda] [--gpu-frac 0.28]
+Usage: python scripts/kws_judge_b.py --feats DIR --out DIR [--device cpu|cuda] [--gpu-frac F]
 """
 import argparse
 import hashlib
@@ -17,28 +17,24 @@ os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
-SEED = 20261224
-NCLASS = 12
-NMEL, NFRAMES = 40, 98
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import conf  # noqa: E402  (every constant below comes from settings.json)
+
+_J = conf.S["judge_b"]
+SEED = conf.S["data"]["seed"]
+NCLASS = len(conf.CLASSES)
+NMEL, NFRAMES = conf.S["features"]["n_mel"], conf.S["features"]["n_frames"]
 NIN = NMEL * NFRAMES
 NPARAM = NCLASS * NIN + NCLASS
-assert NPARAM == 47052
-LAMBDAS = [10.0 ** (-6 + 0.5 * i) for i in range(13)]
-SOLVER = {"name": "torch.optim.LBFGS", "line_search": "strong_wolfe", "dtype": "float32", "init": "zeros",
-          "lr": 1.0, "max_iter": 2000, "history_size": 100, "tolerance_grad": 1e-6, "tolerance_change": 1e-9}
-LEASE = pathlib.Path.home() / ".dpc" / "state" / "card_lease.json"
+LAMBDAS = [10.0 ** (_J["lambda_log10_from"] + _J["lambda_log10_step"] * i) for i in range(_J["lambda_count"])]
+SOLVER = dict(_J["solver"])
 
 
-def check_lease(path=LEASE):
-    if not path.exists():
-        print(f"note: no card lease file at {path}")
-        return
-    try:
-        lease = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise SystemExit(f"refusing: cannot read the card lease {path}: {e}")
-    if not lease.get("free"):
-        raise SystemExit(f"refusing: the card is taken. holder: {lease.get('holder')}; holders: {lease.get('holders')}")
+def check_lease():
+    """refuses while the card is held; the lease file comes from local.json (no default)."""
+    holder = conf.card_holder()
+    if holder:
+        raise SystemExit(f"refusing: the card is taken ({holder})")
 
 
 def fit(X, y, lam, nclass, solver=SOLVER):
@@ -104,7 +100,7 @@ def load_part(feats: pathlib.Path, part: str):
     return x, y, sha
 
 
-def run(feats, out, device="cpu", gpu_frac=0.28, lambdas=LAMBDAS, solver=SOLVER, log=print):
+def run(feats, out, device="cpu", gpu_frac=conf.S["train"]["gpu_frac"], lambdas=LAMBDAS, solver=SOLVER, log=print):
     if device == "cuda":
         check_lease()
         torch.cuda.set_per_process_memory_fraction(gpu_frac, 0)
@@ -146,7 +142,7 @@ def main():
     ap.add_argument("--feats", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
-    ap.add_argument("--gpu-frac", type=float, default=0.28)
+    ap.add_argument("--gpu-frac", type=float, default=conf.S["train"]["gpu_frac"])
     a = ap.parse_args()
     res = run(a.feats, a.out, a.device, a.gpu_frac)
     if not res["converged"]:

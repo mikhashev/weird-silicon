@@ -18,21 +18,20 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-RATE = 16000
-CLIP = 16000
-FRAME = 400
-HOP = 160
-NFFT = 512
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import conf  # noqa: E402  (every constant below comes from settings.json)
+
+_F, _D = conf.S["features"], conf.S["data"]
+RATE, CLIP = _D["rate"], _D["clip"]
+FRAME, HOP, NFFT = _F["frame"], _F["hop"], _F["nfft"]
 NBINS = NFFT // 2 + 1
-NMEL = 40
-FMIN = 20.0
-FMAX = 8000.0
-INT16_SCALE = 32768.0
-REF_POWER = 0.25
-EPS = 1e-10
-DB_MIN, DB_MAX = -80.0, 0.0
+NMEL = _F["n_mel"]
+FMIN, FMAX = _F["fmin"], _F["fmax"]
+INT16_SCALE = _F["int16_scale"]
+REF_POWER, EPS = _F["ref_power"], _F["eps"]
+DB_MIN, DB_MAX = _F["db_min"], _F["db_max"]
 NFRAMES = 1 + (CLIP - FRAME) // HOP
-assert NFRAMES == 98
+assert NFRAMES == _F["n_frames"], "settings.json: n_frames disagrees with clip, frame and hop"
 
 WINDOW = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(FRAME) / FRAME)  # periodic Hann
 WINDOW_SUM = float(WINDOW.sum())

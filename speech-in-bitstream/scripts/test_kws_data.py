@@ -15,6 +15,8 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 import kws_features as F  # noqa: E402
+import conf  # noqa: E402
+I16 = np.iinfo(np.int16)
 import kws_judge_b as J  # noqa: E402
 import kws_manifest as M  # noqa: E402
 
@@ -27,7 +29,7 @@ def raises(exc, fn):
     return False
 
 
-def write_wav(path, x, rate=16000, ch=1):
+def write_wav(path, x, rate=F.RATE, ch=1):
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as w:
         w.setnchannels(ch)
@@ -38,45 +40,45 @@ def write_wav(path, x, rate=16000, ch=1):
 
 def sine(freq, amp):
     t = np.arange(F.CLIP) / F.RATE
-    return np.clip(np.rint(amp * 32768 * np.sin(2 * np.pi * freq * t)), -32768, 32767).astype(np.int16)
+    return np.clip(np.rint(amp * F.INT16_SCALE * np.sin(2 * np.pi * freq * t)), I16.min, I16.max).astype(np.int16)
 
 
 def test_fix_length():
     short = np.arange(1, 101, dtype=np.int16)
     y = F.fix_length(short)
-    assert len(y) == 16000 and np.array_equal(y[:100], short) and not y[100:].any()
+    assert len(y) == F.CLIP and np.array_equal(y[:len(short)], short) and not y[len(short):].any()
     long = (np.arange(20000) % 30000).astype(np.int16)
-    assert np.array_equal(F.fix_length(long), long[:16000])
+    assert np.array_equal(F.fix_length(long), long[:F.CLIP])
 
 
 def test_load_wav():
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
-        x = np.array([0, 1, -1, 32767, -32768], dtype=np.int16)
+        x = np.array([0, 1, -1, I16.max, I16.min], dtype=np.int16)
         write_wav(d / "ok.wav", x)
         assert np.array_equal(F.load_wav(d / "ok.wav"), x)
-        write_wav(d / "rate.wav", x, rate=8000)
+        write_wav(d / "rate.wav", x, rate=F.RATE // 2)
         write_wav(d / "stereo.wav", np.zeros(8), ch=2)
         assert raises(ValueError, lambda: F.load_wav(d / "rate.wav"))
         assert raises(ValueError, lambda: F.load_wav(d / "stereo.wav"))
 
 
 def test_frames_and_window():
-    assert F.NFRAMES == 98
-    assert F.features(np.zeros(10, dtype=np.int16)).shape == (40, 98)
+    assert F.NFRAMES == 1 + (F.CLIP - F.FRAME) // F.HOP
+    assert F.features(np.zeros(10, dtype=np.int16)).shape == (F.NMEL, F.NFRAMES)
     print(f"    frames {F.NFRAMES}, window sum {F.WINDOW_SUM}")
-    assert abs(F.WINDOW_SUM - 200.0) < 1e-9
+    assert abs(F.WINDOW_SUM - F.FRAME / 2) < 1e-7          # a periodic Hann sums to N/2
 
 
 def test_power_scale():
     k = 64
     frame = np.sin(2 * np.pi * k * np.arange(F.FRAME) / F.NFFT) * F.WINDOW
     p = np.abs(np.fft.rfft(frame, F.NFFT)) ** 2 * F.POWER_SCALE
-    assert abs(p[k] - 0.25) < 2e-3, p[k]
+    assert abs(p[k] - F.REF_POWER) < 2e-3, p[k]
 
 
 def test_tones_and_zero():
-    assert not F.features(np.zeros(16000, dtype=np.int16)).any()
+    assert not F.features(np.zeros(F.CLIP, dtype=np.int16)).any()
     full_db, low_vals = [], []
     for band in range(F.NMEL):
         k = int(np.argmin(np.abs(F.BIN_HZ - F.MEL_EDGES_HZ[band + 1])))
@@ -112,7 +114,7 @@ def test_mel_filters():
 
 def test_batch_matches_single():
     rng = np.random.default_rng(0)
-    X = rng.integers(-3000, 3000, size=(5, 16000)).astype(np.int16)
+    X = rng.integers(-2500, 2500, size=(5, F.CLIP)).astype(np.int16)
     a = F.features_batch(X, chunk=2)
     assert all(np.array_equal(a[i], F.features(X[i])) for i in range(5))
 
@@ -131,7 +133,7 @@ def fake_dataset(root):
     for part, name in (("val", M.VAL_LIST), ("test", M.TEST_LIST)):
         (root / name).write_text("\n".join(lists[part][::-1]) + "\n")
     for i in range(6):
-        write_wav(root / M.NOISE_DIR / f"noise{i}.wav", rng.integers(-500, 500, size=170000 + 1000 * i))
+        write_wav(root / M.NOISE_DIR / f"noise{i}.wav", rng.integers(-450, 450, size=170000 + 1000 * i))
     (root / M.NOISE_DIR / "README.md").write_text("not a wav")
 
 
@@ -161,7 +163,7 @@ def test_manifest_and_features_on_fake_data():
             for i, e in enumerate(sil):
                 assert e["path"] == f"{M.NOISE_DIR}/noise{i % 6}.wav"
                 lo, hi = a["noise"][e["path"]][part]
-                assert lo <= e["start"] and e["start"] + 16000 <= hi
+                assert lo <= e["start"] and e["start"] + F.CLIP <= hi
         assert a["noise"][f"{M.NOISE_DIR}/noise0.wav"]["val"] == [136000, 153000]
 
         for part in ("train", "val"):
@@ -192,13 +194,14 @@ def test_manifest_and_features_on_fake_data():
 
 def test_judge_b():
     assert J.NPARAM == 12 * 3920 + 12 == 47052
-    assert len(J.LAMBDAS) == 13 and J.LAMBDAS[0] == 1e-6 and J.LAMBDAS[-1] == 1.0
+    _j = conf.S["judge_b"]
+    assert len(J.LAMBDAS) == _j["lambda_count"] and J.LAMBDAS[0] == 10.0 ** _j["lambda_log10_from"]
     assert J.choose([0.5, 0.9, 0.9, 0.1], [1, 2, 3, 4]) == 2
     rng = np.random.default_rng(2)
 
     def make(per_class):
         y = np.repeat(np.arange(12), per_class)
-        x = rng.integers(0, 60, size=(len(y), 40, 98)).astype(np.uint8)
+        x = rng.integers(0, 60, size=(len(y), F.NMEL, F.NFRAMES)).astype(np.uint8)
         for i, c in enumerate(y):
             x[i, c * 3:c * 3 + 3] += 150
         return x, y
@@ -219,11 +222,19 @@ def test_judge_b():
         assert np.array_equal(W, np.load(d / "out2" / "judge_b_W.npy"))
         print(f"    chosen lambda {res['chosen_lambda']:g}, val accuracy {res['val_accuracy']:.3f}")
 
+        # the lease file is named in local.json; here conf.local points at a temporary one
         lease = d / "lease.json"
-        lease.write_text(json.dumps({"free": False, "holder": "someone"}))
-        assert raises(SystemExit, lambda: J.check_lease(lease))
-        lease.write_text(json.dumps({"free": True}))
-        J.check_lease(lease)
+        real_local = conf.local
+        try:
+            conf.local = lambda key: str(lease) if key == "card_lease" else real_local(key)
+            lease.write_text(json.dumps({"free": False, "holder": "someone"}))
+            assert raises(SystemExit, J.check_lease)
+            lease.write_text(json.dumps({"free": True}))
+            J.check_lease()
+            lease.unlink()
+            assert raises(SystemExit, J.check_lease)          # a missing lease file stops: no default
+        finally:
+            conf.local = real_local
 
 
 def test_class_balanced_loss():

@@ -33,19 +33,23 @@ import torch
 import torch.nn as nn
 
 HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / "01-silicon-bframe"))
+sys.path.insert(0, str(HERE))
+import conf  # noqa: E402  (the carrier's parameters come from settings.json)
+sys.path.insert(0, str(conf.codec_dir()))
 sys.dont_write_bytecode = True
 from h264_codec import (BSliceSpec, MMCOOp, RefEntry, encode_b_frame,  # noqa: E402
                         encode_idr_ipcm, encode_pps, encode_sps, sim_b_frame)
 
-MB = 16
-N_ENTRY = 16
-LWD = 4                     # luma_log2_weight_denom; bi-prediction divides by 2**(LWD+1) = 32
+_C = conf.S["carrier"]
+MB = _C["mb"]
+N_ENTRY = _C["n_entry"]
+LWD = _C["lwd"]             # luma_log2_weight_denom; bi-prediction divides by 2**(LWD+1)
 SHIFT = LWD + 1
 ROUND = 1 << LWD
-W_MAX = 48                  # |w| <= 48 per entry, so w0 + w1 stays inside the spec's [-128, 128]
-O_MIN, O_MAX = -128, 127
-MAX_REF_FRAMES = 8          # SPS max_num_ref_frames; the input holds one slot as long-term picture 0
+W_MAX = _C["w_max"]         # |w| <= W_MAX per entry, so w0 + w1 stays inside the spec's [-128, 128]
+MAX_REF_FRAMES = _C["max_ref_frames"]   # SPS max_num_ref_frames; the input holds one slot as long-term picture 0
+O_MIN, O_MAX = -128, 127    # ITU-T H.264 7.4.3.2: luma offsets (spec limits, not parameters)
+MV_MAX_X, MV_MAX_Y = 2048, 512   # ITU-T H.264 Table A-1, level 5.1 motion-vector range (spec limits)
 INPUT = "X"
 
 
@@ -101,7 +105,7 @@ def check_graph(g: Graph) -> None:
             assert a.shape == (g.n_mb,) and a.min() >= 0 and a.max() < N_ENTRY
         for m in (L.mv0, L.mv1):
             assert m.shape == (g.n_mb, 2)
-            assert np.abs(m[:, 0]).max() < 2048 and np.abs(m[:, 1]).max() < 512, "motion outside level 5.1 range"
+            assert np.abs(m[:, 0]).max() < MV_MAX_X and np.abs(m[:, 1]).max() < MV_MAX_Y, "motion outside level 5.1 range"
         assert L.active.shape == (g.n_mb,)
         assert L.name not in names, f"duplicate picture name {L.name}"
         names.add(L.name)
@@ -184,7 +188,7 @@ def input_canvas(g: Graph, feats: torch.Tensor) -> torch.Tensor:
 # ---------------------------------------------------------------------------------------------------------- model
 
 class Carrier(nn.Module):
-    def __init__(self, g: Graph, logit_scale: float = 10.0):
+    def __init__(self, g: Graph, logit_scale: float = conf.S["train"]["logit_scale_init"]):
         super().__init__()
         check_graph(g)
         self.g = g

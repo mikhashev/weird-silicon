@@ -1,0 +1,6 @@
+{
+ "_doc": "Copy to local.json (not committed) and fill in this machine's places. No key has a default: a missing one stops the script that needs it.",
+ "data_root": "<the extracted speech_commands folder>",
+ "build_dir": "<a folder outside the repository for features, weights and runs>",
+ "card_lease": "<the card lease JSON file of the shared GPU>"
+}

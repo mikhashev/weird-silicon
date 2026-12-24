@@ -11,8 +11,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = Path("01-silicon-bframe")
-RAW = Path("speech-in-bitstream/results/raw")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import conf  # noqa: E402
+SRC = Path(conf.S["upstream"]["codec_dir"])                              # relative to the repository root
+RAW = conf.results_dir("raw").relative_to(ROOT)                          # found from this file, no folder name
 EXPECTED_FRAMES = 33
 GPU_TIMEOUT_S = 110
 # Colleague's reference: MD5 of single gray planes, software h264 decoder.
