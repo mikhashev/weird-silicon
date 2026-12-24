@@ -54,8 +54,8 @@ def main():
         l0, l1 = [], []
         for k in range(N_ENTRY):
             base = 32 + ((row * 5 + k * 3) % 21) - 10          # 22..42
-            w0 = int(base + (-18 if (k + row) % 4 == 0 else (k % 7) - 3))  # 4..46, never negative
-            w1 = int(64 - base + ((row * 2 + k) % 9) - 4)
+            w0 = int(base + (-18 if (k + row) % 4 == 0 else (k % 7) - 3))  # L0: 4..45, never negative
+            w1 = int(64 - base + ((row * 2 + k) % 9) - 4)            # L1: 21..46 (team chat 172)
             w0 = max(-48, min(48, w0)); w1 = max(-48, min(48, w1))
             o = int(((row * 3 + k * 7) % 21) - 10)             # -10..10
             l0.append(RefEntry(True, 0, w0, o)); l1.append(RefEntry(True, 0, w1, -o))

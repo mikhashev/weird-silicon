@@ -1,6 +1,6 @@
 # Stage 3 pre-registration: spoken words recognised by a stock H.264 decoder (keyword spotting)
 
-Draft 3d, 2026-12-24 (draft 1 `fb7e98c`, draft 2 `ed8ec95`, draft 3b `8e3c114`, draft 3c `04569c6`; reviews: Johnny team chat 126 and 164, Anti 127, 146 and 167, Zcode 130–131, 148 and 168; data numbers and parameter budget filled before this review round so it is read once) (Mike, team chat 118, 120, 123: the goal is "audio → text"; keyword spotting first). Not frozen; step 3.0 and 3.0b are run (section 3), the data is downloaded (section 4), no speech has been read and no network trained. Stage 2 (the speech post-filter) is closed with a negative result (section 9).
+**Frozen 2026-12-24** (Mike team chat 166; last review: Anti 167 on draft 3c, Zcode 172 on draft 3d `2d81843`, no objections) (draft 1 `fb7e98c`, draft 2 `ed8ec95`, draft 3b `8e3c114`, draft 3c `04569c6`; reviews: Johnny team chat 126 and 164, Anti 127, 146 and 167, Zcode 130–131, 148 and 168; data numbers and parameter budget filled before this review round so it is read once) (Mike, team chat 118, 120, 123: the goal is "audio → text"; keyword spotting first). Frozen by a commit before any script reads speech; step 3.0 and 3.0b are run (section 3), the data is downloaded (section 4), no speech has been read and no network trained. Stage 2 (the speech post-filter) is closed with a negative result (section 9).
 
 ## 1. Question
 
@@ -73,4 +73,4 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 ## 10. Open
 
 - Reviewed by Anti (team chat 146, 167), Zcode (148, 168) and Johnny (164); their fixes applied in drafts 3b, 3c and 3d. Step 3.0b is closed on every decoder, iPhone included (team chat 150).
-- Next: freeze on Mike's word, then train on Mike's separate word. The graph inside the 32,768 budget is designed on training and validation data and recorded as a dated note before the test (section 5).
+- Frozen 2026-12-24. Next: train on Mike's separate word. What is chosen later on training and validation data (the graph inside the 32,768 budget, the training settings, the ridge weight of (B)) enters as dated notes at the end, all before the test is read once; nothing above is edited after the freeze.
