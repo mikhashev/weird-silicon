@@ -23,6 +23,21 @@ Properties that must stay covered (each was a real error, outside review, team c
 | the untrained network (epoch / step 0) is a checkpoint candidate | `train22b.py` at `123a95a`, `kws_train.py` at `5d52f9d` |
 | a failed required check exits non-zero | `step30b.py`, `baseline.py` at `123a95a`; `kws_exact.py` at `5d52f9d` |
 | judge (B) exits non-zero when its chosen lambda did not converge | `kws_judge_b.py` at `7b1601a` |
+| no machine place, no folder name, no registered parameter as a literal in code (`conf.py check`) | the whole folder at `dac5ce7` (70 findings) |
+
+## No machine places and no constants in code
+
+(Mike, team chat 198; his rule of team chat 234 on 2026-12-20, "это же база".)
+
+- Every parameter of the experiment lives in `settings.json` (committed) and is read only through `scripts/conf.py`.
+- Places on this machine (data, build folder, card lease) live in `local.json`, which is never committed;
+  `local.example.json` lists its keys. There are no defaults: a missing file or key stops the script by name.
+- Code finds paths inside the repository from its own location; no code names the experiment's folder.
+- `python scripts/conf.py check` scans the committed code for machine places, folder names and registered parameters
+  copied as literals (and class lists); it must report 0 findings before a commit. The only exemption is the line
+  that defines the check's own patterns, marked `# check: pattern definition`.
+- The scripts of the closed stages 1 and 2 keep their internal constants: they are the record of what ran. Machine
+  places and folder names are checked in them too.
 
 ## Related rules from the same review
 
