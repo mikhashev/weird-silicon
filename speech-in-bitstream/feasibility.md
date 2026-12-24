@@ -28,7 +28,7 @@ One B-frame is one layer. Every 16×16 macroblock uses bi-prediction with explic
 | exact neighbour difference | `w = ±32, o0 = o1 = 127` gives `clip(a − b + 127)`, exact for −127 ≤ a − b ≤ 128 | team chat 38, 39 |
 | averaging | `w = 16, 16` gives `floor((a + b + 1) / 2)`: +0.25 LSB a layer on average | §3.2 below |
 | cost of one layer | 1536×512: one B-slice, 3,072 macroblocks, about 8.3 KB of slice data; 99.94 % of `static_nn.h264` is slice bytes | `audit_zero_residual.py`; team chat 39 |
-| cost of one run (32 layers) | decode: desktop FFmpeg software 7.3 ms (all threads) to 13.4 ms (one thread); NVDEC 12–17 ms; desktop Chrome software 20.5 ms; iPhone (two devices) 32–47 ms steady | `results/raw/`, team chat 61 |
+| cost of one run (32 layers) | decode: desktop FFmpeg software 7.3 ms (all threads) to 13.4 ms (one thread), NVDEC 12–17 ms, all in the low-load round (medians over all rounds 7.5 / 13.4 / 17–28 ms); desktop Chrome software 20.5 ms; iPhone (two devices) 32–47 ms steady | `results/raw/`, team chat 61 |
 
 A plan file per stream (`phone/plan.json`, `plan128.json`, from `scripts/export_plan.py`) lists, for each layer and channel, the two source pictures, the shifts, the weights and the offsets read from the stream. A numpy simulator of that plan reproduces all 33 decoded frames byte for byte; a +1 change to one weight breaks frames 11–32.
 
@@ -65,13 +65,13 @@ The identity path is exact. The averaging path drifts by +0.25 LSB a layer from 
 
 | | share of neighbour pairs with a − b outside −127..128 |
 |---|---|
-| (b) mirrored mu-law, consecutive samples | 3.39 % (12,111 of 357,356) |
+| (b) mirrored mu-law, consecutive samples | 3.39 % (12,123 of 357,356) |
 | (a) uint8 log-magnitude, consecutive frames | 0.022 % |
 | (a) uint8 log-magnitude, neighbouring bins | 0.007 % |
 
 ### 3.4 Cost outside the decoder for (a)
 
-numpy on this machine, 2.24 s of audio: STFT 0.19 ms, inverse STFT 0.92 ms. Small against the decoder's 7–47 ms a run.
+numpy on this machine, 2.24 s of audio: STFT 0.13 ms, inverse STFT 0.57 ms (`synth14.json` `timing_ms`; the numbers first written here, 0.19 and 0.92, were from an earlier run of the script, before its mu-law encoder was fixed at the clipping edge). Small against the decoder's 7–47 ms a run.
 
 ## 4. Candidates (step 1.5)
 
@@ -81,7 +81,7 @@ Computed from the measured numbers above; nothing here was trained.
 |---|---|---|
 | audio per run (one input tile) | 2.24 s (224 frames × 129 bins) | 3.14 s (224 × 224 samples), 2.30 s with overlap-save |
 | receptive field of 32 layers with shifts ±1–2 (upper bound, if every layer shifts) | up to 0.3–0.6 s in time and 32–64 bins in frequency | up to 2–4 ms: shorter than a pitch period |
-| ceiling with what the receiver has | 9.5–14 dB SI-SDR (noisy phase) | 37 dB (no phase problem) |
+| ceiling with what the receiver has | 9.5–14 dB SI-SDR (noisy phase; the 40 dB row needs the clean phase, which the receiver does not have) | 37 dB: the mu-law quantisation of clean speech itself (int16 alone gives 79–84 dB, team chat 72) |
 | exact-range misses of neighbour differences | 0.02 % | 3.4 % |
 | work outside the decoder | STFT and inverse STFT, about 1 ms per 2.24 s | mu-law table, negligible |
 | decode, real-time factor (decoder only, 1536×512) | desktop 0.003–0.009, iPhone 0.014–0.021 | 0.002–0.015 |
@@ -89,10 +89,14 @@ Computed from the measured numbers above; nothing here was trained.
 | bytes once: the network (32 B-frames) | 267 KB (`static_nn.h264`) | same order |
 | for comparison: Opus 16 kbit/s | 2 KB/s | 2 KB/s |
 
+**Delivery depends on who builds the stream** (team chat 69, 72). If the receiver builds it, the input frame never travels: the noisy speech arrives as ordinary Opus (or comes from the microphone), the receiver packs its own I_PCM frame and appends the 32 B-frames it already has, and only the network travels, once (267 KB). Zcode checked on the decoder that a new IDR followed by the same saved B-frames, repeated, gives for each block the same frames as a separate stream. Candidate (a) needs the noisy phase at the receiver anyway, so a compressed log-magnitude picture cannot replace the audio. A self-contained file is a different case: about 51 KB of per-macroblock I_PCM (input tile only) plus 267 KB of B-frames a run, 58–71 times Opus (team chat 69, 72). As first written below:
+
 **Delivery is the weak point of both, by two orders of magnitude.** The network costs 267 KB once, but its input frame is sent uncompressed as I_PCM. The input does not have to be I_PCM: an ordinary intra-coded frame decodes bit-exactly on every conforming decoder too, so a lossily coded log-magnitude picture could carry the input in a few kilobytes, at the price of training the network on the coded input. That is unmeasured.
 
 ## 5. Decision (step 1.6), for Mike
 
-By the plan's rules: no candidate is stopped by the ceiling; the depth result is a design flag; the phone rule is met for the decoder side (bit-exact on two iPhones and desktop Chrome, 32–47 ms a run on the phones), while the "faster than plain code on the phone" comparison is unsettled because JavaScript on the phones ran 30–55× slower than on the desktop, likely without JIT; the Telegram delivery test (1.3) is still open.
+By the plan's rules: no candidate is stopped by the ceiling; the depth result is a design flag; the phone rule is met for the decoder side (bit-exact on two iPhones and desktop Chrome, 32–47 ms a run on the phones), while the "faster than plain code on the phone" comparison is unsettled because the same JavaScript took 1,446–2,571 ms on the phones against 45 ms in Node and Firefox and 69 ms in desktop Chrome (32–57× and 21–37×), likely without JIT; the Telegram delivery test (1.3) is still open.
 
-Proposed: go to stage 2 with candidate **(a)**, PREREG first, and measure the intra-coded input against I_PCM before any training.
+Proposed after review (team chat 69, 70, 72): go to stage 2 with candidate **(a)**, scenario "the receiver builds the stream" (input exact uint8, nothing but Opus and the network on the wire), PREREG first; the intra-coded input is not needed for (a). The stage 2 PREREG must fix: the same-reach linear baseline by the graph (a 2D convolution, thousands of taps, not 1,152), and at least 6 held-out speakers, because a speaker-level permutation on 2 speakers cannot reach p ≤ 0.05 (team chat 70).
+
+**Stage 3, text only (plan §5).** TTS and translation are no-go on this carrier: one network has 1,152 parameters and two inputs per neuron, about 1,650 times fewer parameters than the smallest pocket-tts variant (1.9M), and translation needs recognition and a language model as well. What the decoder can carry is a post-filter in front of the speaker, not the speech model.
