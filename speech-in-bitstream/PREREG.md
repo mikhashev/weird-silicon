@@ -93,3 +93,8 @@ TTS and translation (no-go on this carrier, `feasibility.md` §5); a self-contai
 - Loss: upstream's `0.3 · L1 + 0.7 · sqrt(MSE + 1)` on the clean log-magnitude.
 - Baseline (B) is fitted on the same target; the judge is the better of (B) on the ideal ratio mask and (B) on the clean log-magnitude, chosen on validation.
 - Reserve, only if this target does not beat (B) on validation (Anti 111, Mike 112): the frequency index (bin scaled to 0–255) in the second input channel, packed by the receiver.
+
+**3. 2026-12-24, stage 2 closed without reading the test (Mike team chat 120, 121, 123).**
+- The clean-log-magnitude target: −0.38 dB (learning rate 0.1) and −0.72 dB (0.2) at best, both at epoch 1, −4.08 and −3.60 after 30 epochs; (B) on that target −2.98 dB. (B) on the ideal ratio mask: +0.72 dB with the magnitude-weighted loss, +0.24 dB unweighted.
+- The reserve (ideal ratio mask, frequency index in the second input channel, upstream's loss, 20 epochs): +0.125 dB untrained, +0.117 dB after training; no epoch improved on the untrained network.
+- Mike's goal is "audio → text"; the post-filter is not on that path. Stage 2 stops at step 2.2 with the result: upstream's 1,152-parameter graph does not beat a linear filter of its reach as a speech mask, on either target. Steps 2.3–2.8 were not run, and the test part was never read. Continued as stage 3, keyword spotting (`PREREG-kws.md`).
