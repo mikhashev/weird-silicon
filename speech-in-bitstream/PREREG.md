@@ -1,6 +1,6 @@
 # Stage 2 pre-registration: a speech post-filter run by a stock H.264 decoder
 
-Draft 2, 2026-12-24 (draft 1 `5af3a16`, reviews: Johnny team chat 79, Anti 81). Written before any stage 2 code or data. Frozen by a commit before any script reads speech or noise data. What is chosen later on training and validation data (the graph, the training settings, the median window) enters as dated notes at the end, all before step 2.7, the only reading of the test part; nothing above is edited after the freeze.
+Frozen 2026-12-24 (draft 1 `5af3a16`, draft 2 `fc997f3`; reviews: Johnny team chat 79, 85, 87; Anti 81, 86; Zcode away, his review enters as dated notes). Written before any stage 2 code or data. Frozen by a commit before any script reads speech or noise data. What is chosen later on training and validation data (the graph, the training settings, the median window) enters as dated notes at the end, all before step 2.7, the only reading of the test part; nothing above is edited after the freeze.
 
 Stage 1 is `feasibility.md`. Plan: `autoresearch-win-rtx/docs/speech-in-bitstream-plan-2026-12-24.md`, draft 3, section 4.
 
@@ -14,7 +14,7 @@ The receiver builds the stream (team chat 69, 72, Mike 76). Noisy speech reaches
 
 1. Receiver: the STFT of the whole noisy utterance, 16 kHz mono, Hann, 256 points, hop 160 (129 bins, 10 ms frames), `scipy.signal.stft` with its default padding. An utterance of n samples gives F frames (for 35,840 samples, 225; team chat 79); F is printed per utterance.
 2. The F frames are cut into blocks of 224 consecutive frames; the last block is filled with frames of zeros up to 224 and the filled frames are dropped again in step 5.
-3. Per block: log-magnitude in dB relative to max(block maximum, 1e-8), clipped to [−80, 0] dB, quantised to uint8 (step 80/255 = 0.314 dB, relative to the block, not absolute). Frames run along x, bins along y. Packed into the input tile of an I_PCM IDR frame (1536×512, tiles of 256 with 16-pixel padding; 224 frames × 129 bins used, other pixels 0). The saved B-frames are appended.
+3. Per block: log-magnitude in dB relative to max(block maximum, 1e-8) — normalised per block, not per utterance, so two blocks of one utterance (a loud start, a quiet end) are on different scales by design; the zero frames that fill the last block cannot raise its maximum — clipped to [−80, 0] dB, quantised to uint8 (step 80/255 = 0.314 dB, relative to the block, not absolute). Frames run along x, bins along y. Packed into the input tile of an I_PCM IDR frame (1536×512, tiles of 256 with 16-pixel padding; 224 frames × 129 bins used, other pixels 0). The saved B-frames are appended.
 4. The decoder computes the network. The output tile of the last frame holds a mask `m` in uint8.
 5. Receiver: the block masks are put back side by side into one F-frame mask, `m / 255` multiplies the noisy STFT, and one inverse STFT of the whole utterance with the noisy phase gives the output. A real mask does not move the signal in time, so the output has no delay; block edges are not seams in the waveform, and their effect is reported (SI-SDR of frames within 5 of an edge against the rest).
 
@@ -25,7 +25,7 @@ Only step 4 runs in the decoder. Steps 1–3 and 5 are timed and reported separa
 ## 3. Data
 
 - **Speech:** LibriSpeech (CC BY 4.0, OpenSLR 12). Training and validation: `dev-clean` (40 speakers), split by speaker 30 / 10 with seed 20261224. Test: `test-clean` (40 speakers), 10 utterances a speaker chosen by seed before any test file is read. Speakers of the three parts are disjoint by construction.
-- **Noise:** the `noise` part of MUSAN (CC BY 4.0, OpenSLR 17), split by file 70 / 15 / 15 % with the same seed; no noise file appears in two parts. (Pending Mike: the MUSAN download, see section 10.)
+- **Noise:** the `noise` part of MUSAN (CC BY 4.0, OpenSLR 17), split by file 70 / 15 / 15 % with the same seed; no noise file appears in two parts.
 - **Mixing:** training SNR uniform in [−5, 15] dB; validation and test at fixed 0, 5 and 10 dB. Each test utterance gets one noise excerpt per SNR, chosen by seed.
 - A manifest (`data/manifest.json`) lists every file with its SHA-256, part and role, written before training. The test part is read once, in step 2.7.
 
@@ -48,13 +48,13 @@ Constraints of the carrier (stage 1, `feasibility.md` §2): 32 B-frames; 12 chan
 
 ## 6. Exactness
 
-For every test input (40 speakers × 10 utterances × 3 SNRs × 3 seeds, about 3,600 blocks; about a minute of CPU at the stage 1 rate) the compiled stream is decoded by FFmpeg 8.1.2 (software `h264`) and all 33 frames must equal the simulator's byte for byte. For 50 test inputs, chosen by seed, the same is checked on NVDEC (`h264_cuvid -fps_mode passthrough`) and in desktop Chrome WebCodecs. On a mismatch the plan's arbiter applies (draft 3, step 2.5): if the decoders agree with each other and not with the simulator, the fault is ours.
+For every block of every test input (all blocks of the 40 × 10 × 3 mixtures × 3 seeds; a test-clean utterance has several blocks, and the check is decoding plus the simulator plus 33 frame hashes per block) the compiled stream is decoded by FFmpeg 8.1.2 (software `h264`) and all 33 frames must equal the simulator's byte for byte. For 50 test inputs, chosen by seed, the same is checked on NVDEC (`h264_cuvid -fps_mode passthrough`) and in desktop Chrome WebCodecs. On a mismatch the plan's arbiter applies (draft 3, step 2.5): if the decoders agree with each other and not with the simulator, the fault is ours.
 
 ## 7. Metrics and test
 
 - SI-SDR and STOI (pystoi, MIT) on every test mixture, against the clean utterance. No delay search: the path has no delay (section 2, step 5).
 - Unit of the test: the speaker. Per speaker, d = the mean over its utterances, its SNRs and the three seeds of (network − baseline B).
-- Test: sign-flip permutation of the 40 values d, 100,000 random sign patterns with seed 20261224. Two one-sided p values are reported for each metric: p_better (share of patterns with mean ≥ the observed mean) and p_worse (share with mean ≤ it). With 40 speakers p ≤ 0.05 is reachable (26 of 40 in one direction gives 0.040; team chat 79); the Monte Carlo error at p = 0.05 is about 0.0007.
+- Test: sign-flip permutation of the 40 values d, 100,000 random sign patterns with seed 20261224. Two one-sided p values are reported for each metric: p_better = (1 + number of patterns with mean ≥ the observed mean) / (100,000 + 1), and p_worse the same with ≤, so no p is reported as 0. The decision reads them from the per-speaker values d, never from a global mean over mixtures. With 40 speakers p ≤ 0.05 is reachable (26 of 40 in one direction gives 0.040; team chat 79); the Monte Carlo error at p = 0.05 is about 0.0007.
 
 ## 8. Outcomes (decided now)
 
@@ -70,11 +70,11 @@ Reported in every outcome: per SNR and per noise kind, (C), (D) and the ceiling;
 
 TTS and translation (no-go on this carrier, `feasibility.md` §5); a self-contained file without our client (58–71 times Opus); Telegram playback; energy use; phones other than the two iPhones of stage 1.
 
-## 10. Open before the freeze
+## 10. State at the freeze
 
 - **Data download: approved by Mike (team chat 82), running.** `musan.tar.gz` is 11,086,114,085 bytes (Content-Length at OpenSLR 17; no checksum is published there, so its MD5 is recorded on arrival); only its `noise` part is kept. LibriSpeech `dev-clean.tar.gz` 337,926,286 and `test-clean.tar.gz` 346,663,984 bytes, checked against OpenSLR's `md5sum.txt` (42e2234b…00a1, 32fa31d2…49a9). Downloading is not reading: no script opens the audio before the freeze.
 - After the freeze, before step 2.7, as dated notes: the graph, the training settings, the ridge weight of (B), the median window.
-- Review by Anti, Zcode and Johnny.
+- Reviewed by Anti and Johnny (both: freeze); Zcode away at the freeze (team chat 80).
 
 ## Changes after the freeze
 
