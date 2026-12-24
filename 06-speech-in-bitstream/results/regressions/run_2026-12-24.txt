@@ -52,8 +52,14 @@ PASS  commitmsg_accepts_merge
 PASS  check_scans_recorded_text
       old 3a68d4f: exit 10  VIOLATED: missed: results/planted.log, results/planted_result.json, scrub of this machine's places
       new HEAD: exit 0  HOLDS: flagged and scrubbed
+PASS  prepush_history_range
+      old cb9037a: exit 10  VIOLATED: history with an old literal and a recorded path: refused; a path in code in the history: refused
+      new HEAD: exit 0  HOLDS: history with an old literal and a recorded path: pushed; a path in code in the history: refused
+PASS  check_catches_escaped_unc
+      old cb9037a: exit 10  VIOLATED: missed: scripts/kws_unc.py, results/unc.json
+      new HEAD: exit 0  HOLDS: both caught
 PASS  no_hardcoding
-      old dac5ce7: exit 10  VIOLATED: 119 finding(s)
+      old dac5ce7: exit 10  VIOLATED: 118 finding(s)
       new HEAD: exit 0  HOLDS: 0 finding(s)
 
-19/19 regression checks behave as required (caught on the old code, hold on the new)
+21/21 regression checks behave as required (caught on the old code, hold on the new)
