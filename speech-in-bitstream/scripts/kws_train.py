@@ -1,0 +1,198 @@
+"""Stage 3: train a keyword-spotting graph for the carrier (PREREG-kws section 5), on training data, judged on the
+balanced validation subset. The test part is never touched here.
+
+Float warm-up, then QAT through the exact integer arithmetic (straight-through), cross-entropy on the 12 word
+scores. Classes are drawn with equal probability (section 4). Validation uses the exact integer path (what the
+decoder computes) with the plan's tie rule: a tie at the top counts as a wrong answer (section 7).
+
+The card is shared: the script refuses to start when ~/.dpc/state/card_lease.json says the card is held, checks
+again at every evaluation and, if somebody took the card, saves a checkpoint and exits with code 3 (resume with
+--resume). GPU memory is capped with --gpu-frac.
+
+Usage: python scripts/kws_train.py --feats DIR --out DIR --graph v0 --seed 0
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+import time
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import kws_carrier as kc  # noqa: E402
+import kws_graph  # noqa: E402
+
+LEASE = pathlib.Path.home() / ".dpc" / "state" / "card_lease.json"
+CLASSES = ["yes", "no", "up", "down", "left", "right", "on", "off", "stop", "go", "unknown", "silence"]
+
+
+def card_holder():
+    """None when the card is free; else a short description of who holds it."""
+    try:
+        lease = json.loads(LEASE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if lease.get("free"):
+        return None
+    return str(lease.get("holder") or lease.get("holders") or "held")
+
+
+def accuracy_exact(model, g, x_u8, y, batch, mode="exact"):
+    """balanced-subset accuracy with ties wrong; also the tie share and per-class accuracy."""
+    preds, ties = [], []
+    for i in range(0, len(y), batch):
+        s = model(kc.input_canvas(g, x_u8[i:i + batch]), mode=mode)
+        top = s.max(1, keepdim=True).values
+        n_top = (s == top).sum(1)
+        preds.append(s.argmax(1))
+        ties.append(n_top > 1)
+    p, t = torch.cat(preds), torch.cat(ties)
+    right = (p == y) & ~t
+    per = [float(right[y == c].float().mean()) if (y == c).any() else None for c in range(12)]
+    return {"acc": float(right.float().mean()), "tie_share": float(t.float().mean()),
+            "acc_ties_by_class_order": float((p == y).float().mean()), "per_class": per}
+
+
+def shift_time(x, k):
+    """random shift of each example by -k..k frames along time, edges replicated (an option, off by default)."""
+    if k == 0:
+        return x
+    n, h, w = x.shape
+    s = torch.randint(-k, k + 1, (n, 1), device=x.device)
+    idx = torch.clamp(torch.arange(w, device=x.device)[None, :] - s, 0, w - 1)
+    return torch.gather(x, 2, idx[:, None, :].expand(n, h, w))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--feats", required=True, help="directory with train_x.npy, train_y.npy, val_x.npy, val_y.npy")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--graph", default="v0", choices=sorted(kws_graph.GRAPHS))
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--steps-float", type=int, default=3000)
+    ap.add_argument("--steps-qat", type=int, default=3000)
+    ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--lr-float", type=float, default=0.5)
+    ap.add_argument("--lr-qat", type=float, default=0.1)
+    ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--eval-batch", type=int, default=128)
+    ap.add_argument("--aug-shift", type=int, default=0, help="random time shift in frames (0 = off)")
+    ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
+    ap.add_argument("--gpu-frac", type=float, default=0.28)
+    ap.add_argument("--deterministic", action="store_true", help="deterministic CUDA index backward (slower)")
+    ap.add_argument("--card-may-be-held", action="store_true", help="skip the card-lease refusal")
+    ap.add_argument("--resume", help="checkpoint.pt to continue from")
+    a = ap.parse_args()
+
+    if a.device == "cuda":
+        holder = card_holder()
+        if holder and not a.card_may_be_held:
+            raise SystemExit(f"refused: the GPU card is held ({holder}); nothing was run")
+        torch.cuda.set_per_process_memory_fraction(a.gpu_frac, 0)
+    if a.deterministic:
+        torch.use_deterministic_algorithms(True)
+    dev = torch.device(a.device)
+    torch.manual_seed(a.seed)
+    np.random.seed(a.seed)
+    out = pathlib.Path(a.out) / f"{a.graph}_seed{a.seed}"
+    out.mkdir(parents=True, exist_ok=True)
+
+    fd = pathlib.Path(a.feats)
+    tx = torch.from_numpy(np.load(fd / "train_x.npy")).to(dev)
+    ty = torch.from_numpy(np.load(fd / "train_y.npy")).to(dev)
+    vx = torch.from_numpy(np.load(fd / "val_x.npy")).to(dev)
+    vy = torch.from_numpy(np.load(fd / "val_y.npy")).to(dev)
+    assert tx.dtype == torch.uint8 and tx.shape[1:] == (40, 98), tx.shape
+    counts = torch.bincount(ty, minlength=12)
+    assert (counts > 0).all(), f"a class has no training clip: {counts.tolist()}"
+    order = torch.argsort(ty)
+    start = torch.cumsum(counts, 0) - counts
+
+    g = kws_graph.GRAPHS[a.graph](seed=a.seed)
+    model = kc.Carrier(g).to(dev)
+    n_pix = float(model.mask.sum(1).max())
+    params = kc.parameter_count(g)
+    step0 = 0
+    best = {"acc": -1.0}
+    if a.resume:
+        ck = torch.load(a.resume, map_location=dev)
+        model.load_state_dict(ck["state"])
+        step0 = ck["step"]
+        best = ck.get("best", best)
+    print(f"graph {g.name}: {len(g.layers)} frames, {params} parameters in use; train {len(ty)} clips "
+          f"{counts.tolist()}; val {len(vy)}; device {dev}", flush=True)
+
+    total = a.steps_float + a.steps_qat
+    log = open(out / "log.jsonl", "a", encoding="utf-8")
+    opt = None
+    phase = None
+    t0 = time.time()
+    for step in range(step0, total):
+        ph = "float" if step < a.steps_float else "qat"
+        if ph != phase:
+            phase = ph
+            base = a.lr_float if ph == "float" else a.lr_qat
+            n_ph = max(1, a.steps_float if ph == "float" else a.steps_qat)
+            s_ph = 0 if ph == "float" else a.steps_float
+            opt = torch.optim.Adam(model.parameters(), lr=base)   # optimizer state is not restored on --resume
+        for gr in opt.param_groups:                                  # cosine decay within the phase
+            gr["lr"] = base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph))
+        cls = torch.randint(0, 12, (a.batch,), device=dev)
+        pick = order[start[cls] + (torch.rand(a.batch, device=dev) * counts[cls]).long()]
+        xb = shift_time(tx[pick], a.aug_shift)
+        scores = model(kc.input_canvas(g, xb), mode=ph)
+        logits = (scores - scores.mean(1, keepdim=True)) / (255.0 * n_pix) * torch.exp(model.log_scale)
+        loss = F.cross_entropy(logits, ty[pick])
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
+        opt.step()
+
+        last = step == total - 1
+        if (step + 1) % a.eval_every == 0 or last:
+            model.eval()
+            with torch.no_grad():
+                ev = accuracy_exact(model, g, vx, vy, a.eval_batch)
+            model.train()
+            rec = {"step": step + 1, "phase": ph, "loss": loss.item(), "val": ev,
+                   "sec_per_step": (time.time() - t0) / (step + 1 - step0)}
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            print(f"step {step + 1} {ph} loss {loss.item():.3f} val acc {ev['acc']:.4f} ties {ev['tie_share']:.4f} "
+                  f"{rec['sec_per_step']:.3f} s/step", flush=True)
+            if ph == "qat" and ev["acc"] > best["acc"]:
+                best = dict(ev, step=step + 1)
+                new_best = True
+            else:
+                new_best = False
+            ck = {"state": model.state_dict(), "step": step + 1, "graph": a.graph, "seed": a.seed, "best": best,
+                  "tables": {k: torch.from_numpy(v) for k, v in model.int_tables().items()}, "args": vars(a)}
+            torch.save(ck, out / "checkpoint.pt")
+            if new_best:
+                torch.save(ck, out / "best.pt")
+            if a.device == "cuda" and not last:
+                holder = card_holder()
+                if holder and not a.card_may_be_held:
+                    print(f"stopped: the card was taken ({holder}); checkpoint saved at step {step + 1}", flush=True)
+                    raise SystemExit(3)
+
+    # section 5's reported check on validation: the best network with only the 0..255 limits removed
+    ck = torch.load(out / "best.pt", map_location=dev)
+    model.load_state_dict(ck["state"])
+    model.eval()
+    with torch.no_grad():
+        noclip = accuracy_exact(model, g, vx, vy, a.eval_batch, mode="noclip")
+    res = {"graph": a.graph, "seed": a.seed, "parameters_in_use": params, "best_val": best,
+           "val_noclip_at_best": noclip, "args": vars(a), "minutes": (time.time() - t0) / 60}
+    (out / "result.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
+    print(f"best val acc {best['acc']:.4f} at step {best.get('step')}; without the 0..255 limits "
+          f"{noclip['acc']:.4f}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
