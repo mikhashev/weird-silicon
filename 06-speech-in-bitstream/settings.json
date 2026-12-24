@@ -71,6 +71,16 @@
   "nvdec_threads": 4,
   "clips_per_stream": 64
  },
+ "speed_check": {
+  "batches": [64, 96, 128],
+  "warmup_steps": 5,
+  "timed_steps": 30,
+  "min_speedup": 1.5,
+  "big_batch": 128,
+  "big_batch_steps_float": 1500,
+  "big_batch_steps_qat": 1500,
+  "big_batch_eval_every": 250
+ },
  "hooks": {
   "commit_types": ["feat", "fix", "docs", "test", "refactor", "perf", "build", "ci", "chore"],
   "body_max_lines": 15

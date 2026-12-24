@@ -29,6 +29,9 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   commitmsg_accepts_merge  commit-msg lets git's own merge message through
   check_scans_recorded_text  a committed log or result file with a machine place is a finding, and conf.py
                      scrub removes this machine's places from a traceback
+  prepush_history_range  pre-push over a range of several commits: an old literal and a path in recorded text in
+                     the middle of the history pass (Mike team chat 222), a machine place in code there is refused
+  check_catches_escaped_unc  a UNC share written escaped (repr, JSON) is a finding in code and in recorded text
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -56,6 +59,7 @@ OLD_CONF = "dac5ce7"        # before settings.json / local.json (Mike team chat 
 OLD_REVIEW2 = "80cbb9f"     # before the fixes of the reviews in team chat 205-206 and the hooks of team chat 208
 OLD_REVIEW3 = "8ec7823"     # before the fixes of the reviews in team chat 212-213 (hook holes, broader check)
 OLD_TEXT = "3a68d4f"        # before recorded text (logs, results) was checked for machine places
+OLD_REVIEW4 = "cb9037a"     # before the fixes of the reviews in team chat 220-221 and Mike 222
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -70,6 +74,13 @@ sys.path.insert(1, str(codec))
 sys.dont_write_bytecode = True
 torch.manual_seed(0)
 HOLDS, VIOLATED = 0, 10
+import atexit, shutil as _sh
+_made = []
+_mk = tempfile.mkdtemp
+def _mkdtemp(*a, **k):
+    d = _mk(*a, **k); _made.append(d); return d
+tempfile.mkdtemp = _mkdtemp
+atexit.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 def verdict(ok, why):
     print(("HOLDS: " if ok else "VIOLATED: ") + why, flush=True)
     sys.exit(HOLDS if ok else VIOLATED)
@@ -511,6 +522,65 @@ mine = str(root / "b" / "build" / "x.npy")
 if scrub is None or "build" in scrub(f"loaded {mine}").replace("<build_dir>", ""):
     missed.append("scrub of this machine's places")
 verdict(not missed, "flagged and scrubbed" if not missed else "missed: " + ", ".join(missed))
+'''),
+    "prepush_history_range": (OLD_REVIEW4, PRELUDE + r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+repo, remote = pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp())
+shutil.copytree(exp, repo / exp.name)
+shutil.copytree(codec, repo / codec.name)
+for f in ("test_kws_data.py", "test_kws_carrier.py", "test_regressions.py"):
+    (repo / exp.name / "scripts" / f).write_text("print('ok')\n")      # the pre-push tests, made trivial here
+(repo / exp.name / "local.json").write_text(json.dumps({"python": sys.executable}))
+g = lambda *a: sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      capture_output=True, text=True)
+sp.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "chore: base")
+g("remote", "add", "origin", str(remote))
+g("config", "core.hooksPath", f"{exp.name}/hooks")
+base = g("push", "-q", "origin", "main")
+def step(rel, text, msg):
+    f = repo / exp.name / rel
+    if text is None:
+        f.unlink()
+    else:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    g("add", "-A"); g("commit", "-q", "--no-verify", "-m", msg)
+home = "C" + ":" + "/" + "Users/someone/run/x.py"
+step("scripts/kws_tmp.py", "K = 12\n", "chore: an old literal")
+step("scripts/kws_tmp.py", None, "chore: removed")
+step("results/x.log", f'  File "{home}", line 1\n', "chore: a recorded path")
+step("results/x.log", None, "chore: removed")
+first = g("push", "-q", "origin", "main")
+step("scripts/kws_bad.py", f'p = "{home}"\n', "chore: a path in code")
+step("scripts/kws_bad.py", None, "chore: removed")
+second = g("push", "-q", "origin", "main")
+if base.returncode != 0:
+    print("the base push was refused: " + base.stderr.strip()[-200:]); sys.exit(1)
+ok = first.returncode == 0 and second.returncode != 0
+verdict(ok, f"history with an old literal and a recorded path: {'pushed' if first.returncode == 0 else 'refused'}; "
+            f"a path in code in the history: {'refused' if second.returncode else 'pushed'}")
+'''),
+    "check_catches_escaped_unc": (OLD_REVIEW4, PRELUDE + r'''
+import importlib, subprocess as sp
+exp = scripts_dir.parent
+root = scripts_dir.parent.parent
+sp.run(["git", "init", "-q", str(root)], check=True)
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+bs = chr(92)
+(scripts_dir / "kws_unc.py").write_text('p = "' + bs * 4 + "server" + bs * 2 + 'share"\n')
+(exp / "results" / "unc.json").write_text(json.dumps({"p": bs * 2 + "server" + bs + "share"}))
+sp.run(["git", "-C", str(root), "add", "-A"], check=True)
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    tree_conf.check(exp)
+out = buf.getvalue().splitlines()
+missed = [f for f in ("scripts/kws_unc.py", "results/unc.json") if not any(o.startswith(f + ":") for o in out)]
+verdict(not missed, "both caught" if not missed else "missed: " + ", ".join(missed))
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

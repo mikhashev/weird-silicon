@@ -26,6 +26,7 @@ import sys
 EXP = pathlib.Path(__file__).resolve().parents[1]      # the experiment folder, whatever it is called
 REPO = EXP.parent
 S = json.loads((EXP / "settings.json").read_text(encoding="utf-8"))
+GIB = 2 ** 30                                     # bytes in a GiB (a unit, kept out of settings)
 CLASSES = S["data"]["targets"] + S["data"]["extra_classes"]
 UNKNOWN, SILENCE = CLASSES.index("unknown"), CLASSES.index("silence")
 
@@ -78,7 +79,7 @@ def card_holder():
 PLACE = re.compile(
     r"(?<![\w$])[A-Za-z]:(?:\\\\|\\|/)(?!/)[\w.~-]+"
     r"|(?<![\w.:/}$)])/(?:home|Users|data|opt|srv|root|workspace|scratch|media|Volumes|mnt|c)/[\w.-]+"
-    r"|(?:^|(?<=[\s\"'=(]))\\\\[\w.$-]+\\"                                   # a UNC share \\server\ starting a token
+    r"|(?:^|(?<=[\s\"'=(]))(?:\\\\){1,2}[\w.$-]+\\{1,2}"                     # a UNC share, also escaped (repr, JSON)
     r"|Path\.home\(|Path\.cwd\(|expanduser|expandvars|getcwd\(|sys\.prefix|getuserbase|getusersitepackages"
     r"|\$\{?HOME\b|\$env:\w+"
     r"|%(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR)%"
@@ -115,6 +116,9 @@ EXCEPTIONS = {
     ("kws_carrier.py", 512, "MV_MAX_X, MV_MAX_Y"): "ITU-T H.264 Table A-1, level 5.1 vertical motion range, not nfft",
     ("test_kws_data.py", 40, "db[0] - db[2]"): "40 dB between tones of amplitude 1 and 0.01, not n_mel",
     ("hook_prepush.py", 40, '"0" * 40'): "git's null object name is 40 zeros, not n_mel",
+    ("kws_exact.py", 400, "se[-400:]"): "the last 400 characters of a decoder's error output, not the frame length",
+    ("hook_prepush.py", 1500, "[-1500:]"): "the last 1500 characters of a failed test's output, not a step count",
+    ("kws_speed.py", 0.25, "self.stop.wait(0.25)"): "seconds between two GPU-load samples, not the reference power",
 }
 # a numeric literal assigned or passed under the name of one of these settings is a copied parameter even when its
 # value is generic (batch = 64, lr_float = 0.5); "seed" is left out: graphs and tests use their own seeds

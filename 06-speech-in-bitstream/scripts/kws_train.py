@@ -153,7 +153,7 @@ def main():
         rec = {"step": step, "phase": ph, "loss": loss_v, "val": ev, "val_float": evf,
                "sec_per_step": (time.time() - t0) / max(1, step - step0),
                "logit_scale": float(torch.exp(model.log_scale.detach())),
-               "peak_vram_gb": (torch.cuda.max_memory_allocated() / 2**30) if dev.type == "cuda" else None}
+               "peak_vram_gb": (torch.cuda.max_memory_allocated() / conf.GIB) if dev.type == "cuda" else None}
         if evs is not None:
             rec["train_subset"] = evs
             print(f"  train subset ({len(ty)} clips) int acc {evs['acc']:.4f}", flush=True)

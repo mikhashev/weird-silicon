@@ -18,8 +18,9 @@ for name in ("v0", "v1"):
 feats, root, manp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 import tempfile
 man = json.loads(manp.read_text())
-tmp = pathlib.Path(tempfile.mkdtemp())
-kf.build_part(root, man, "val", tmp)
-out["val_x_rebuilt_equal_saved"] = (tmp / "val_x.npy").read_bytes() == (feats / "val_x.npy").read_bytes()
+with tempfile.TemporaryDirectory() as d:                     # removed afterwards (Zcode 221)
+    tmp = pathlib.Path(d)
+    kf.build_part(root, man, "val", tmp)
+    out["val_x_rebuilt_equal_saved"] = (tmp / "val_x.npy").read_bytes() == (feats / "val_x.npy").read_bytes()
 out["judge_lambdas"] = [float(v) for v in kj.LAMBDAS]; out["judge_solver"] = kj.SOLVER
 print(json.dumps(out, indent=1))

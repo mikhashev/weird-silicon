@@ -30,25 +30,41 @@ def outgoing_commits(stdin_text):
     return list(dict.fromkeys(shas))
 
 
+def _pattern_lines(sha, path):
+    """lines of the check's own pattern assignment in conf.py at commit sha (named PLACE now, MACHINE before)."""
+    if pathlib.PurePosixPath(path).name != "conf.py":
+        return set()
+    import ast
+    blob = subprocess.run(["git", "-C", str(conf.REPO), "show", f"{sha}:{path}"], capture_output=True)
+    try:
+        tree = ast.parse(blob.stdout.decode("utf-8", "replace"))
+    except SyntaxError:
+        return set()
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ("PLACE", "MACHINE")
+                                                for t in node.targets):
+            out |= set(range(node.lineno, node.end_lineno + 1))
+    return out
+
+
 def outgoing_places(stdin_text):
-    """each outgoing commit: its files inside this folder get the full check of conf.py (the same rules as
-    pre-commit, its exemptions included); its added lines elsewhere get the machine-place pattern."""
+    """each outgoing commit: a machine place on a line it adds to CODE (Mike team chat 222: paths in recorded text
+    of the history do not matter, hard-coded paths in code do). Parameters, folder names and recorded text are
+    checked on the tip by conf.py check, not commit by commit (old commits would fail rules made later)."""
     from hook_precommit import added_lines
-    prefix = conf.EXP.relative_to(conf.REPO).as_posix() + "/"
     bad = []
     for sha in outgoing_commits(stdin_text):
-        changed = subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(conf.REPO), "show", "--format=",
-                                  "--name-only", "--diff-filter=AMR", sha], capture_output=True, text=True,
-                                 check=True).stdout.split("\n")
-        for path in (p for p in changed if p.startswith(prefix)):
-            blob = subprocess.run(["git", "-C", str(conf.REPO), "show", f"{sha}:{path}"], capture_output=True)
-            for line, kind, txt in conf.file_findings(path[len(prefix):], blob.stdout.decode("utf-8", "replace")):
-                bad.append(f"{sha[:8]} {path}:{line}: {kind}: {txt}")
+        exempt = {}
         for path, n, text in added_lines(sha):
-            if path.startswith(prefix):
+            suffix = pathlib.PurePosixPath(path).suffix
+            if suffix not in conf.CODE_SUFFIXES or suffix in conf.TEXT_SUFFIXES and path.split("/", 1)[-1].startswith(conf.DATA_DIRS):
                 continue
-            if pathlib.PurePosixPath(path).suffix in conf.CODE_SUFFIXES and conf.PLACE.search(text) \
-                    and not (n == 1 and text.startswith(conf.SHEBANG)):
+            if path not in exempt:
+                exempt[path] = _pattern_lines(sha, path)
+            if n in exempt[path] or (n == 1 and text.startswith(conf.SHEBANG)):
+                continue
+            if conf.PLACE.search(text):
                 bad.append(f"{sha[:8]} {path}:{n}: machine place: {text.strip()[:100]}")
     return bad
 
