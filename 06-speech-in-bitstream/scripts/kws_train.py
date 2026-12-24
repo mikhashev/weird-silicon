@@ -207,7 +207,7 @@ def main():
                 opt.load_state_dict(resumed["opt"])            # Adam's moments of the interrupted phase
                 resumed["opt"] = None
         gr = opt.param_groups[0]                                     # cosine decay of the tables' rate
-        gr["lr"] = base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph))
+        gr["lr"] = float(base * 0.5 * (1 + np.cos(np.pi * (step - s_ph) / n_ph)))   # a float: the checkpoint keeps it
         cls = torch.randint(0, len(CLASSES), (a.batch,), device=dev)
         pick = order[start[cls] + (torch.rand(a.batch, device=dev) * counts[cls]).long()]
         xb = shift_time(tx[pick], a.aug_shift)

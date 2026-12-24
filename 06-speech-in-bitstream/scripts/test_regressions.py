@@ -215,8 +215,11 @@ except SystemExit as e:
 verdict(code != 0, f"exit code {code} with the chosen lambda stopped at max_iter")
 '''),
     "check_catches_planted": (OLD_REVIEW2, PRELUDE + r'''
-import importlib, shutil
+import importlib, shutil, subprocess as sp
 exp = scripts_dir.parent
+# the tree's own check lists files with git: make this copy a repository (its committed files, as extracted)
+sp.run(["git", "init", "-q", str(scripts_dir.parent.parent)], check=True)
+sp.run(["git", "-C", str(scripts_dir.parent.parent), "add", "-A"], check=True)
 for m in [m for m in sys.modules if m == "conf"]:
     del sys.modules[m]
 tree_conf = importlib.import_module("conf")
@@ -243,6 +246,7 @@ lines = ["import os"] + list(planted.values()) + ["cls = ["] + [f'    "{c}",' fo
 (scripts_dir / "kws_planted.py").write_text("\n".join(lines) + "\n")
 (scripts_dir / "kws_broken.py").write_text("def broken(:\n    return 1\n")
 (scripts_dir / "planted.json").write_text(json.dumps({"classes": cls}))
+sp.run(["git", "-C", str(scripts_dir.parent.parent), "add", "-A"], check=True)   # tracked, as a commit would have them
 import contextlib, io as _io
 buf = _io.StringIO()
 with contextlib.redirect_stdout(buf):
@@ -349,11 +353,18 @@ def extract(rev: str, dest: pathlib.Path):
                           check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
         tf.extractall(dest)
-    return dest / exp / "scripts", dest / codec_rel
+    return dest / exp / "scripts", dest / codec_rel, dest
 
 
 def run_check(name: str, code: str, tree) -> tuple:
-    scripts_dir, codec = tree
+    """each check gets its own fresh copy of the extracted tree: a check that writes files (planted violations, a
+    test commit) must not leak them into the next check"""
+    import shutil
+    scripts_dir, codec, root = tree
+    fresh = pathlib.Path(tempfile.mkdtemp())
+    shutil.copytree(root, fresh / "t")
+    scripts_dir = fresh / "t" / scripts_dir.relative_to(root)
+    codec = fresh / "t" / codec.relative_to(root)
     r = subprocess.run([PY, "-c", code, str(scripts_dir), str(codec)], capture_output=True, text=True, timeout=900,
                        env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
                                 HARNESS_SCRIPTS=str(HERE)))

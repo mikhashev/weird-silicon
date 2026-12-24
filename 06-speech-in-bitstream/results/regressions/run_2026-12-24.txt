@@ -22,8 +22,17 @@ PASS  exit_kws_exact
 PASS  exit_judge_b
       old 7b1601a: exit 10  VIOLATED: exit code 0 with the chosen lambda stopped at max_iter
       new HEAD: exit 0  HOLDS: exit code 1 with the chosen lambda stopped at max_iter
-PASS  no_hardcoding
-      old dac5ce7: exit 10  VIOLATED: 70 finding(s)
-      new HEAD: exit 0  HOLDS: 0 finding(s)
+FAIL  check_catches_planted
+      old 80cbb9f: exit 1  subprocess.CalledProcessError: Command '['git', '-C', 'C:\\Users\\mikha\\AppData\\Local\\Temp\\tmpaze2tbe7\\80cbb9f\\06-speech-in-bitstream', 'ls-files', '-z', '--', '.']' returned non-zero exit status 128.
+      new HEAD: exit 1  subprocess.CalledProcessError: Command '['git', '-C', 'C:\\Users\\mikha\\AppData\\Local\\Temp\\tmpaze2tbe7\\HEAD', 'ls-files', '-z', '--full-name', '--', '06-speech-in-bitstream/']' returned non-zero exit status 128.
+FAIL  resume_keeps_best_float
+      old 80cbb9f: exit 10  VIOLATED: best_float.pt is from step 4 (the best float evaluation was step 2)
+      new HEAD: exit 1  Check the documentation of torch.load to learn more about types accepted by default with weights_only https://pytorch.org/docs/stable/generated/torch.load.html.
+PASS  hook_refuses_bad_commit
+      old 80cbb9f: exit 10  VIOLATED: the commit with a machine place went through
+      new HEAD: exit 0  HOLDS: refused: 16 finding(s)
+FAIL  no_hardcoding
+      old dac5ce7: exit 10  VIOLATED: 100 finding(s)
+      new HEAD: exit 10  VIOLATED: 15 finding(s)
 
-9/9 regression checks behave as required (caught on the old code, hold on the new)
+9/12 regression checks behave as required (caught on the old code, hold on the new)
