@@ -78,4 +78,18 @@ TTS and translation (no-go on this carrier, `feasibility.md` §5); a self-contai
 
 ## Changes after the freeze
 
-None yet.
+**1. 2026-12-24, before any test reading (team chat 89–97).**
+- The test part was chosen by file name only; no test audio was decoded before or after the freeze (`cache_audio.py` refuses the test part).
+- LibriSpeech archives match OpenSLR's `md5sum.txt`. The MUSAN archive (11,086,114,085 bytes, the announced size) has no published checksum; its MD5 `0c472d4fc0c5141eca47ad1ffeb2a7df` was computed here. Only `musan/noise` is kept (930 files, split 651 / 139 / 140).
+- Section 2 step 3 says "other pixels 0"; the code replicates the edge (the last bin into the unused rows, 16-pixel replicated padding), as upstream's `pack_rgb_to_canvas` does. The code is what runs; this note replaces "other pixels 0".
+- The graph's receptive field is −6…+7 frames by −6…+7 bins (a 14 × 14 box, 196 taps), of which 136 offsets are reachable (Anti 96, Johnny 97); the "thousands of taps" of section 5 was an upper-bound estimate. Baseline (B) uses the 196-tap box, a superset of what the network sees.
+- Graph and settings are chosen on validation by Δ SI-SDR only; STOI takes no part in the choice.
+- The QAT of section 4 is a straight-through estimator: the forward pass uses float activations with a leak, the exact integer result enters through the estimator (upstream `silicon_resnet32.py`). Exactness is checked in section 6.
+- Step 2.2 runs on the GPU (Mike team chat 101); the exactness check of section 6 is integer and does not depend on it.
+
+**2. 2026-12-24, before any test reading (step 2.2 result; Anti team chat 111, Mike 112).**
+- With the ideal-ratio-mask target, four settings (loss weighted or not, learning rate 0.4 or 0.1, 5 float epochs, seed 0) gave +0.02 to +0.34 dB Δ SI-SDR on validation against +0.72 dB for (B); the untrained network gave +0.63 dB. On validation, corr(input, IRM) = 0.177 and the IRM is bimodal, so the squared error pulls the output to its mean (Anti 111).
+- **The target changes to the clean log-magnitude** (section 4): the output tile estimates the clean speech's log-magnitude on the uint8 scale of the noisy block (the same reference, `max(block, 1e-8)`, step 0.314 dB), and the receiver's mask is `m = min(1, 10^((estimate − noisy) · 0.314 / 20))`; step 5 of section 2 is otherwise unchanged. corr(input, clean log-magnitude) = 0.722 on validation (Anti 111).
+- Loss: upstream's `0.3 · L1 + 0.7 · sqrt(MSE + 1)` on the clean log-magnitude.
+- Baseline (B) is fitted on the same target; the judge is the better of (B) on the ideal ratio mask and (B) on the clean log-magnitude, chosen on validation.
+- Reserve, only if this target does not beat (B) on validation (Anti 111, Mike 112): the frequency index (bin scaled to 0–255) in the second input channel, packed by the receiver.
