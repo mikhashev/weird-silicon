@@ -27,6 +27,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      adds a machine place
   resume_continues_exactly an interrupted and resumed run ends with the same weights as an uninterrupted one
   commitmsg_accepts_merge  commit-msg lets git's own merge message through
+  check_scans_recorded_text  a committed log or result file with a machine place is a finding, and conf.py
+                     scrub removes this machine's places from a traceback
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -53,6 +55,7 @@ OLD_JUDGE = "7b1601a"       # kws_judge_b.py before the convergence gate (Zcode 
 OLD_CONF = "dac5ce7"        # before settings.json / local.json (Mike team chat 198)
 OLD_REVIEW2 = "80cbb9f"     # before the fixes of the reviews in team chat 205-206 and the hooks of team chat 208
 OLD_REVIEW3 = "8ec7823"     # before the fixes of the reviews in team chat 212-213 (hook holes, broader check)
+OLD_TEXT = "3a68d4f"        # before recorded text (logs, results) was checked for machine places
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -483,6 +486,31 @@ f = pathlib.Path(tempfile.mkdtemp()) / "msg"
 f.write_text("Merge branch 'side' into main\n")
 r = sp.run([sys.executable, str(scripts_dir / "hook_commitmsg.py"), str(f)], capture_output=True, text=True)
 verdict(r.returncode == 0, "accepted" if r.returncode == 0 else "refused: " + r.stderr.strip()[:80])
+'''),
+    "check_scans_recorded_text": (OLD_TEXT, PRELUDE + r'''
+import importlib, subprocess as sp
+exp = scripts_dir.parent
+root = scripts_dir.parent.parent
+sp.run(["git", "init", "-q", str(root)], check=True)
+(exp / "local.json").write_text(json.dumps({"build_dir": str(root / "b" / "build")}))
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+place = "C" + ":" + "/" + "Users/someone/run/kws_train.py"
+(exp / "results" / "planted.log").write_text(f'  File "{place}", line 3\n')
+(exp / "results" / "planted_result.json").write_text(json.dumps({"feats": place}))
+sp.run(["git", "-C", str(root), "add", "-A"], check=True)
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    tree_conf.check(exp)
+out = buf.getvalue().splitlines()
+missed = [f for f in ("results/planted.log", "results/planted_result.json") if not any(o.startswith(f + ":") for o in out)]
+scrub = getattr(tree_conf, "scrub", None)
+mine = str(root / "b" / "build" / "x.npy")
+if scrub is None or "build" in scrub(f"loaded {mine}").replace("<build_dir>", ""):
+    missed.append("scrub of this machine's places")
+verdict(not missed, "flagged and scrubbed" if not missed else "missed: " + ", ".join(missed))
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

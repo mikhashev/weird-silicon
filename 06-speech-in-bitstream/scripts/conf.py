@@ -11,6 +11,8 @@ Paths inside the repository are found from this file's location, so no code name
                                  the experiment's parameters written as literals outside settings.json; exit 1
                                  on any finding.
   python scripts/conf.py get KEY prints a local.json entry (for shell scripts).
+  python scripts/conf.py scrub   stdin to stdout with this machine's places replaced by placeholders; scrub-file F...
+                                 does it in place (logs and results before they are committed).
 """
 from __future__ import annotations
 
@@ -76,7 +78,7 @@ def card_holder():
 PLACE = re.compile(
     r"(?<![\w$])[A-Za-z]:(?:\\\\|\\|/)(?!/)[\w.~-]+"
     r"|(?<![\w.:/}$)])/(?:home|Users|data|opt|srv|root|workspace|scratch|media|Volumes|mnt|c)/[\w.-]+"
-    r"|\\\\[\w.$-]+\\"                                                   # a UNC share: \\server\
+    r"|(?:^|(?<=[\s\"'=(]))\\\\[\w.$-]+\\"                                   # a UNC share \\server\ starting a token
     r"|Path\.home\(|Path\.cwd\(|expanduser|expandvars|getcwd\(|sys\.prefix|getuserbase|getusersitepackages"
     r"|\$\{?HOME\b|\$env:\w+"
     r"|%(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR)%"
@@ -88,6 +90,9 @@ CODE_SUFFIXES = {".py", ".sh", ".html", ".js", ".json", ".ps1", ".bat"}
 DATA_DIRS = ("results/", "data/", "phone/", "phone30/")          # recorded data ... and some code (Zcode 213):
 SHEBANG = "#!/" + "usr/bin/env "                                  # in two pieces, so this line is no finding
 DATA_SUFFIXES = {".json"}                                         # in them only data files are skipped
+# recorded text (logs, results, run outputs): no parameters to check there, but never a machine place: a log or a
+# traceback carries the user's home and must be scrubbed (conf.py scrub) before it is committed
+TEXT_SUFFIXES = {".json", ".jsonl", ".log", ".out", ".txt", ".csv"}
 NOT_CODE_JSON = {"settings.json", "local.example.json"}           # the parameters and the place-name template
 # scripts of the closed stages 1 and 2 keep their internal constants: they are the record of what ran
 # (machine places, folder names and class lists are still checked in them)
@@ -274,7 +279,10 @@ def file_findings(rel: str, text: str, target_name: str = None):
     nums, strs = registered_literals()
     names = {n for d in (EXP.name, target_name or EXP.name) for n in (d, re.sub(r"^\d+[a-z]?-", "", d))}
     suffix = pathlib.PurePosixPath(rel).suffix
-    if suffix not in CODE_SUFFIXES or (rel.startswith(DATA_DIRS) and suffix in DATA_SUFFIXES):
+    if suffix in TEXT_SUFFIXES and (suffix not in CODE_SUFFIXES or rel.startswith(DATA_DIRS)):
+        return [(i, "machine place in recorded text", line.strip()[:100])
+                for i, line in enumerate(text.splitlines(), 1) if PLACE.search(line)]
+    if suffix not in CODE_SUFFIXES:
         return []
     return scan(rel, text, names, nums, strs)
 
@@ -298,7 +306,47 @@ def check(target: pathlib.Path = EXP, staged: bool = False) -> int:
     return 1 if bad else 0
 
 
+def local_places():
+    """(path, placeholder) for this machine's places: the repository and every path in local.json, plus their common
+    root (the home), longest first; each in its forward, back-slash and JSON-escaped forms."""
+    p = EXP / "local.json"
+    d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    named = [(str(REPO), "<repo>")] + [(str(v), f"<{k}>") for k, v in d.items()
+                                       if isinstance(v, str) and not k.startswith("_") and ("/" in v or "\\" in v)]
+    import os
+    try:
+        home = os.path.commonpath([str(pathlib.Path(v).resolve()) for v, _ in named])
+        if len(pathlib.Path(home).parts) >= 2:
+            named.append((home, "<home>"))
+    except ValueError:
+        pass
+    out = []
+    for v, tag in named:
+        fwd = pathlib.Path(v).as_posix()
+        for form in {fwd, fwd.replace("/", "\\"), fwd.replace("/", "\\\\")}:
+            out.append((form, tag))
+    return sorted(out, key=lambda x: -len(x[0]))
+
+
+def scrub(text: str) -> str:
+    """this machine's places replaced by placeholders, case-insensitively (Windows paths), longest first."""
+    for form, tag in local_places():
+        text = re.sub(re.escape(form), tag, text, flags=re.IGNORECASE)
+    # any other absolute drive path (a library's build machine in a warning, another user's folder): the whole token
+    return re.sub(r"(?<![\w$])[A-Za-z]:[\\/][^\s\"'()<>|]*", "<path>", text)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "scrub":
+        for line in sys.stdin:                         # line by line, so a log piped through it stays live
+            sys.stdout.write(scrub(line))
+            sys.stdout.flush()
+        sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[1] == "scrub-file":
+        for f in sys.argv[2:]:
+            fp = pathlib.Path(f)
+            fp.write_text(scrub(fp.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+        sys.exit(0)
     if len(sys.argv) >= 2 and sys.argv[1] == "check":
         args = sys.argv[2:]
         staged = "--staged" in args

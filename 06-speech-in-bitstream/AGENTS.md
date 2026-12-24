@@ -33,6 +33,7 @@ Properties that must stay covered (each was a real error, outside review, team c
 | pre-push refuses an outgoing commit with a machine place made with `--no-verify` on another branch | `hook_prepush.py` at `8ec7823` |
 | a resumed run ends with the weights of an uninterrupted one, bit for bit (CPU) | `kws_train.py` at `80cbb9f` |
 | commit-msg lets git's merge message through | `hook_commitmsg.py` at `8ec7823` |
+| a committed log or result with a machine place is a finding; `scrub` removes this machine's places | `conf.py` at `3a68d4f` |
 
 ## No machine places and no constants in code
 
@@ -73,7 +74,9 @@ clone: without `--worktree`). A fresh clone has them off; `conf.py check` then r
   line (the `.sh` or argv) with the pre-registered procedure and say which registered steps did not run. A review
   of a training result reads the settings first, then the numbers.
 - **Runs leave their trace in the repository.** Every run on data commits its command line, log and result JSON
-  under `results/`; weights may stay outside with their sha256 recorded.
+  under `results/`; weights may stay outside with their sha256 recorded. Logs and results pass through
+  `python scripts/conf.py scrub` (or `scrub-file`) first: a traceback or a recorded argument carries this machine's
+  places, and `conf.py check` refuses recorded text (`.json .jsonl .log .out .txt .csv`) with a machine place.
 - **Gates fail loudly.** Every gate script exits non-zero on a failed required check; PASS, FAIL and SKIP are
   distinct, and SKIP is only for a path that could not run at all and is optional by declaration.
 - **Nothing runs on data or on the GPU without Mike's explicit word in the chat** for that step; the test part is
