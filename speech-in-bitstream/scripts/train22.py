@@ -143,8 +143,11 @@ def val_set(man, speech, noise, limit=None):
 
 
 # ---------- model glue ----------
-def to_input(x_u8):  # (B, 256, 256) uint8 -> (B, 3, 256, 256) float
-    t = torch.from_numpy(x_u8).float().unsqueeze(1)
+DEV = torch.device("cpu")
+
+
+def to_input(x_u8):  # (B, 256, 256) uint8 -> (B, 3, 256, 256) float, on DEV
+    t = torch.from_numpy(x_u8).to(DEV).float().unsqueeze(1)
     return t.repeat(1, 3, 1, 1)
 
 
@@ -174,7 +177,7 @@ def loss_fn(pred, t, w):
 def predict_masks(model, items, quantize=True):
     with torch.no_grad():
         p = model(to_input(np.stack([it["x"] for it in items])), quantize=quantize, leaky=0.0)
-        return np.clip(np.round(interior(p).numpy()), 0, 255)
+        return np.clip(np.round(interior(p).cpu().numpy()), 0, 255)
 
 
 def evaluate(model, vset, quantize=True):
@@ -230,7 +233,8 @@ def run_baseline(args):
     vset = val_set(man, sp_va, nz_va, args.val_limit)
     res = {}
     for lam in args.ridge:
-        coef = torch.linalg.solve(G + lam * torch.eye(G.shape[0], dtype=G.dtype) * G.diagonal().mean(), h)
+        reg = torch.eye(G.shape[0], dtype=G.dtype); reg[-1, -1] = 0.0  # the bias is not penalised (Anti, team chat 96)
+        coef = torch.linalg.solve(G + lam * reg * G.diagonal().mean(), h)
         rows = []
         for v in vset:
             m = (unfold(np.stack([it["x"] for it in v["items"]]), rf) @ coef).clamp(0, 1).reshape(len(v["items"]), BINS, BLOCK).numpy() * 255
@@ -250,7 +254,9 @@ def run(args):
     sp_va, nz_va = Store(f"{args.cache}/val_speech.npz"), Store(f"{args.cache}/val_noise.npz")
     vset = val_set(man, sp_va, nz_va, args.val_limit)
     rng = np.random.default_rng(args.seed)
-    model = SiliconResNet32()
+    global DEV
+    DEV = torch.device(args.device)
+    model = SiliconResNet32().to(DEV)
     out = pathlib.Path(args.out); out.mkdir(parents=True, exist_ok=True)
     log, t0, best = [], time.time(), -1e9
     stages = [(1, args.epochs1, args.lr1, False), (2, args.epochs2, args.lr2, True)]
@@ -266,7 +272,8 @@ def run(args):
                 j = perm[i:i + args.batch]
                 xb, tb, wb = crops(X[j], T[j], W[j], rng)
                 pred = model(to_input(xb), quantize=quant, leaky=leaky)
-                loss = ((pred[:, 0, CM:CROP - CM, CM:CROP - CM] - torch.from_numpy(tb).float()) ** 2 * (torch.from_numpy(wb) + 0.05)).mean()
+                wt = (torch.from_numpy(wb).to(DEV) + 0.05) if args.loss == "weighted" else 1.0
+                loss = ((pred[:, 0, CM:CROP - CM, CM:CROP - CM] - torch.from_numpy(tb).to(DEV).float()) ** 2 * wt).mean()
                 opt.zero_grad(); loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 20.0); opt.step(); tot += float(loss.detach())
             sched.step()
@@ -277,6 +284,8 @@ def run(args):
             log.append(rec); print(json.dumps(rec), flush=True)
             if quant and d > best:
                 best = d; torch.save(model.state_dict(), out / f"best_seed{args.seed}.pt")
+            if not quant and ep == epochs:
+                torch.save(model.state_dict(), out / f"float_last_seed{args.seed}.pt")
             (out / f"log_seed{args.seed}.json").write_text(json.dumps(log, indent=1))
 
 
@@ -290,6 +299,7 @@ def main():
     ap.add_argument("--pool", type=int, default=3000); ap.add_argument("--repool", type=int, default=5)
     ap.add_argument("--batch", type=int, default=32); ap.add_argument("--val-limit", type=int, default=None, help="use every Nth validation mixture")
     ap.add_argument("--ridge", type=float, nargs="*", default=[1e-6, 1e-4, 1e-2, 1.0])
+    ap.add_argument("--device", default="cpu"); ap.add_argument("--loss", choices=["weighted", "plain"], default="weighted")
     a = ap.parse_args()
     if a.cmd == "rf":
         print(receptive_field())
