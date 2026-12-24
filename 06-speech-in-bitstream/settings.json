@@ -69,7 +69,7 @@
  },
  "exact": {
   "nvdec_threads": 4,
-  "chunk": 64
+  "clips_per_stream": 64
  },
  "hooks": {
   "commit_types": ["feat", "fix", "docs", "test", "refactor", "perf", "build", "ci", "chore"],

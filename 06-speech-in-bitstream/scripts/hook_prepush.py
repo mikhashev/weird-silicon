@@ -1,6 +1,8 @@
-"""pre-push (hooks/pre-push): nothing is pushed unless the checks and the tests pass on this machine: conf.py
-check, the data tests, the carrier tests and the regression set (AGENTS.md). Runs with the project's Python named
-in local.json ("python", no default: without it nothing is pushed)."""
+"""pre-push (hooks/pre-push): nothing is pushed unless (1) no outgoing commit adds a machine place anywhere in the
+repository (each pushed commit, read from git's stdin: a commit made with --no-verify on another branch is caught
+too, Zcode team chat 213), and (2) the checks and the tests pass on this machine: conf.py check, the data tests,
+the carrier tests and the regression set (AGENTS.md). Runs with the project's Python named in local.json
+("python", no default: without it nothing is pushed)."""
 import pathlib
 import subprocess
 import sys
@@ -11,7 +13,40 @@ sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
 
 
+ZERO = "0" * 40
+
+
+def outgoing_commits(stdin_text):
+    """the commits a push sends: for each "<local ref> <local sha> <remote ref> <remote sha>" line of stdin."""
+    shas = []
+    for line in stdin_text.splitlines():
+        parts = line.split()
+        if len(parts) != 4 or parts[1] == ZERO:
+            continue                                   # a deletion sends nothing
+        local_sha, remote_sha = parts[1], parts[3]
+        rng = [local_sha, "--not", "--remotes"] if remote_sha == ZERO else [f"{remote_sha}..{local_sha}"]
+        r = subprocess.run(["git", "-C", str(conf.REPO), "rev-list", *rng], capture_output=True, text=True, check=True)
+        shas += r.stdout.split()
+    return list(dict.fromkeys(shas))
+
+
+def outgoing_places(stdin_text):
+    from hook_precommit import added_lines
+    bad = []
+    for sha in outgoing_commits(stdin_text):
+        for path, n, text in added_lines(sha):
+            if pathlib.PurePosixPath(path).suffix in conf.CODE_SUFFIXES and conf.PLACE.search(text) \
+                    and not (n == 1 and text.startswith(conf.SHEBANG)):
+                bad.append(f"{sha[:8]} {path}:{n}: machine place: {text.strip()[:100]}")
+    return bad
+
+
 def main():
+    bad = outgoing_places(sys.stdin.read())
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        print("pre-push: an outgoing commit adds a machine place; nothing was pushed", file=sys.stderr)
+        return 1
     py = conf.local("python")
     env_note = "CUDA hidden for the tests"
     import os

@@ -63,7 +63,7 @@ def main():
     ap.add_argument("--part", default="val", choices=["train", "val", "test", "test_full"])
     ap.add_argument("--decoder", default="sw", choices=sorted(DECODERS))
     ap.add_argument("--limit", type=int, default=0, help="first N clips only (0 = all)")
-    ap.add_argument("--chunk", type=int, default=conf.S["exact"]["chunk"], help="clips per stream")
+    ap.add_argument("--chunk", type=int, default=conf.S["exact"]["clips_per_stream"], help="clips per stream")
     ap.add_argument("--out", required=True)
     ap.add_argument("--open-test", action="store_true")
     a = ap.parse_args()

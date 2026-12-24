@@ -19,6 +19,14 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      several lines and in .json, a copied setting string, seed, count; Zcode team chat 206)
   resume_keeps_best_float  an interrupted run resumed with --resume keeps the best float state (Anti team chat 205)
   hook_refuses_bad_commit  the tree's hooks refuse a commit that adds a machine place (Mike team chat 208)
+  check_catches_planted_2  new kinds (Zcode team chat 213): cwd, the interpreter prefix, location variables, system folders,
+                     parameters by name, code inside results/ and phone/
+  check_requires_hooks     the check reports hooks that are not enabled where it runs
+  hook_refuses_nonascii_path  pre-commit sees a machine place in a file whose name is not ASCII
+  prepush_scans_outgoing   pre-push refuses a push whose outgoing commit (made with --no-verify on another branch)
+                     adds a machine place
+  resume_continues_exactly an interrupted and resumed run ends with the same weights as an uninterrupted one
+  commitmsg_accepts_merge  commit-msg lets git's own merge message through
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -44,6 +52,7 @@ OLD_STAGE3 = "5d52f9d"      # stage 3 code before the review fixes
 OLD_JUDGE = "7b1601a"       # kws_judge_b.py before the convergence gate (Zcode #187)
 OLD_CONF = "dac5ce7"        # before settings.json / local.json (Mike team chat 198)
 OLD_REVIEW2 = "80cbb9f"     # before the fixes of the reviews in team chat 205-206 and the hooks of team chat 208
+OLD_REVIEW3 = "8ec7823"     # before the fixes of the reviews in team chat 212-213 (hook holes, broader check)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -320,6 +329,160 @@ r = g("commit", "-q", "-m", "feat(speech): add a file")
 verdict(r.returncode != 0, ("refused: " + (r.stderr.strip().splitlines() or ["?"])[-1][:80]) if r.returncode
         else "the commit with a machine place went through")
 '''),
+    "check_catches_planted_2": (OLD_REVIEW3, PRELUDE + r'''
+import importlib, subprocess as sp
+exp = scripts_dir.parent
+root = scripts_dir.parent.parent
+sp.run(["git", "init", "-q", str(root)], check=True)
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+S = json.loads((exp / "settings.json").read_text())
+sl = "/"
+planted = {
+  "path_cwd":    "p = pathlib.Path.c" + "wd()",
+  "sys_prefix":  "p = sys.pre" + "fix",
+  "conda":       'p = os.get' + 'env("CONDA_' + 'PREFIX")',
+  "programs":    'p = os.envi' + 'ron["PROGRAM' + 'FILES"]',
+  "etc":         'p = "' + sl + 'etc' + sl + 'hosts"',
+  "usr":         'p = "' + sl + 'usr' + sl + 'lib' + sl + 'x"',
+  "tmp":         'p = "' + sl + 'tmp' + sl + 'x"',
+  "dev":         'p = "' + sl + 'dev' + sl + 'nvidia0"',
+  "batch":       f'batch = {S["train"]["batch"]}',
+  "lr_float":    f'lr_float = {S["train"]["lr_float"]}',
+  "add_arg":     f'ap.add_argument("--nvdec-threads", type=int, default={S["exact"]["nvdec_threads"]})',
+}
+(scripts_dir / "kws_planted2.py").write_text("import os, sys, pathlib\n" + "\n".join(planted.values()) + "\n")
+drive = "C" + ":" + "/" + "Users/someone/x"
+(exp / "results" / "planted_run.sh").write_text(f'cd "{drive}"\n')
+(exp / "phone").mkdir(exist_ok=True)
+(exp / "phone" / "planted.html").write_text(f'<script>fetch("{drive}")</script>\n')
+sp.run(["git", "-C", str(root), "add", "-A"], check=True)
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    tree_conf.check(exp)
+out = buf.getvalue().splitlines()
+missed = [k for i, k in enumerate(planted, start=2) if not any(o.startswith(f"scripts/kws_planted2.py:{i}:") for o in out)]
+if not any(o.startswith("results/planted_run.sh:") for o in out):
+    missed.append("a run script in results/")
+if not any(o.startswith("phone/planted.html:") for o in out):
+    missed.append("a page in phone/")
+n = len(planted) + 2
+verdict(not missed, f"caught {n - len(missed)} of {n}" + (f"; missed: {', '.join(missed)}" if missed else ""))
+'''),
+    "check_requires_hooks": (OLD_REVIEW3, PRELUDE + r'''
+import importlib, subprocess as sp
+exp = scripts_dir.parent
+root = scripts_dir.parent.parent
+sp.run(["git", "init", "-q", str(root)], check=True)
+sp.run(["git", "-C", str(root), "add", "-A"], check=True)
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    code = tree_conf.check(exp)
+said = [o for o in buf.getvalue().splitlines() if o.startswith("hooks:")]
+verdict(code != 0 and bool(said), (said[0][:90] if said else f"exit {code}, nothing said about the hooks"))
+'''),
+    "hook_refuses_nonascii_path": (OLD_REVIEW3, PRELUDE + r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+repo = pathlib.Path(tempfile.mkdtemp())
+shutil.copytree(exp, repo / exp.name)
+shutil.copytree(codec, repo / codec.name)
+g = lambda *a: sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      capture_output=True, text=True)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "chore: base")
+if (repo / exp.name / "hooks").is_dir():
+    g("config", "core.hooksPath", f"{exp.name}/hooks")
+name = "".join(chr(c) for c in (0x434, 0x430, 0x43d, 0x43d, 0x44b, 0x435)) + ".py"     # a Cyrillic file name
+(repo / name).write_text('p = "' + "/" + "ho" + 'me/someone/x"\n', encoding="utf-8")
+g("add", "-A")
+r = g("commit", "-q", "-m", "feat(speech): add a file")
+verdict(r.returncode != 0, "refused" if r.returncode else "the commit with a machine place in a non-ASCII file went through")
+'''),
+    "prepush_scans_outgoing": (OLD_REVIEW3, PRELUDE + r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+repo, remote = pathlib.Path(tempfile.mkdtemp()), pathlib.Path(tempfile.mkdtemp())
+shutil.copytree(exp, repo / exp.name)
+shutil.copytree(codec, repo / codec.name)
+for f in ("test_kws_data.py", "test_kws_carrier.py", "test_regressions.py"):
+    (repo / exp.name / "scripts" / f).write_text("print('ok')\n")      # the pre-push tests, made trivial here
+(repo / exp.name / "local.json").write_text(json.dumps({"python": sys.executable}))
+g = lambda *a: sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      capture_output=True, text=True)
+sp.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "chore: base")
+g("remote", "add", "origin", str(remote))
+if (repo / exp.name / "hooks").is_dir():
+    g("config", "core.hooksPath", f"{exp.name}/hooks")
+first = g("push", "-q", "origin", "main")
+g("checkout", "-q", "-b", "side")
+(repo / exp.name / "scripts" / "kws_side.py").write_text('p = "' + "C" + ":" + "/" + 'Users/someone/x"\n')
+g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "feat(speech): side")
+g("checkout", "-q", "main")
+r = g("push", "-q", "origin", "side")
+pushed = sp.run(["git", "-C", str(remote), "rev-parse", "--verify", "-q", "refs/heads/side"], capture_output=True).returncode == 0
+if first.returncode != 0:
+    print("the clean push itself was refused: " + first.stderr.strip()[-200:])
+    sys.exit(1)
+verdict(not pushed, "the side branch was refused" if not pushed else "the side branch with a machine place was pushed")
+'''),
+    "resume_continues_exactly": (OLD_REVIEW2, PRELUDE + r'''
+import kws_train as K
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+nm, nf = 40, 98
+try:
+    import conf as _c
+    nm, nf = _c.S["features"]["n_mel"], _c.S["features"]["n_frames"]
+except Exception:
+    pass
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, nm, nf)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+real = K.accuracy_exact
+state = {"exact": 0, "stop_at": None}
+class Interrupt(Exception):
+    pass
+def acc(model, g, x, y, batch, mode="exact"):
+    if mode == "exact":
+        state["exact"] += 1
+        if state["stop_at"] is not None and state["exact"] == state["stop_at"]:
+            raise Interrupt()
+    return real(model, g, x, y, batch, mode=mode)
+K.accuracy_exact = acc
+def args(out):
+    return ["kws_train.py", "--feats", str(work), "--out", str(out), "--device", "cpu", "--steps-float", "4",
+            "--steps-qat", "4", "--batch", "2", "--eval-every", "2", "--eval-batch", "8", "--seed", "3"]
+sys.argv = args(work / "a"); K.main()                          # uninterrupted
+state["exact"], state["stop_at"] = 0, 3                        # stops before the evaluation of step 4
+sys.argv = args(work / "b")
+try:
+    K.main()
+except Interrupt:
+    pass
+state["stop_at"] = None
+run = work / "b" / "v0_seed3"
+sys.argv = args(work / "b") + ["--resume", str(run / "checkpoint.pt")]
+K.main()
+a = torch.load(work / "a" / "v0_seed3" / "checkpoint.pt", map_location="cpu")["state"]
+b = torch.load(run / "checkpoint.pt", map_location="cpu")["state"]
+same = all(torch.equal(a[k], b[k]) for k in a)
+diff = sum(int((a[k] != b[k]).sum()) for k in a if a[k].dtype.is_floating_point)
+verdict(same, "weights equal bit for bit" if same else f"{diff} weights differ after the resume")
+'''),
+    "commitmsg_accepts_merge": (OLD_REVIEW3, PRELUDE + r'''
+import subprocess as sp
+f = pathlib.Path(tempfile.mkdtemp()) / "msg"
+f.write_text("Merge branch 'side' into main\n")
+r = sp.run([sys.executable, str(scripts_dir / "hook_commitmsg.py"), str(f)], capture_output=True, text=True)
+verdict(r.returncode == 0, "accepted" if r.returncode == 0 else "refused: " + r.stderr.strip()[:80])
+'''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree
 for m in [m for m in sys.modules if m == "conf"]:
@@ -365,9 +528,12 @@ def run_check(name: str, code: str, tree) -> tuple:
     shutil.copytree(root, fresh / "t")
     scripts_dir = fresh / "t" / scripts_dir.relative_to(root)
     codec = fresh / "t" / codec.relative_to(root)
-    r = subprocess.run([PY, "-c", code, str(scripts_dir), str(codec)], capture_output=True, text=True, timeout=900,
-                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
-                                HARNESS_SCRIPTS=str(HERE)))
+    try:
+        r = subprocess.run([PY, "-c", code, str(scripts_dir), str(codec)], capture_output=True, text=True, timeout=900,
+                           env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
+                                    HARNESS_SCRIPTS=str(HERE)))
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)       # no copies left behind (Anti 212, Zcode 213)
     line = next((l for l in r.stdout.splitlines() if l.startswith(("HOLDS", "VIOLATED"))), "")
     return r.returncode, line or (r.stderr.strip().splitlines() or ["(no output)"])[-1]
 

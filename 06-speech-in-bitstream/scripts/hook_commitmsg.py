@@ -19,6 +19,8 @@ def problems(msg: str):
     if not lines:
         return ["the message is empty"]
     out = []
+    if re.match(r"^Merge (branch|remote-tracking branch|tag|commit) ", lines[0]):
+        return out                         # git's own merge message (Zcode 213)
     types = "|".join(H["commit_types"])
     if not re.match(rf"^({types})(\([\w./-]+\))?!?: \S", lines[0]):
         out.append(f"first line must be 'type(scope): subject' with type in {H['commit_types']}")

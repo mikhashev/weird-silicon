@@ -87,7 +87,7 @@ def test_tones_and_zero():
         db = [10 * np.log10(F.mel_power_batch(s)[0, band].mean() / F.REF_POWER) for s in (hi, mid, lo)]
         full_db.append(db[0])
         assert F.features_batch(hi)[0, band].min() >= 254, (band, db[0])
-        assert abs((db[0] - db[2]) - 2 * 20) < 0.2 and abs((db[1] - db[2]) - 20) < 0.2, (band, db)   # 1 : 0.1 : 0.01 in amplitude
+        assert abs((db[0] - db[2]) - 40) < 0.2 and abs((db[1] - db[2]) - 20) < 0.2, (band, db)   # 1 : 0.1 : 0.01 in amplitude
         val = F.features_batch(lo)[0, band]
         assert abs(float(val.mean()) - (db[2] + 80) * 255 / 80) <= 1.0
         low_vals.append(int(np.rint(val.mean())))

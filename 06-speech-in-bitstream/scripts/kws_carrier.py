@@ -49,7 +49,7 @@ ROUND = 1 << LWD
 W_MAX = _C["w_max"]         # |w| <= W_MAX per entry, so w0 + w1 stays inside the spec's [-128, 128]
 MAX_REF_FRAMES = _C["max_ref_frames"]   # SPS max_num_ref_frames; the input holds one slot as long-term picture 0
 O_MIN, O_MAX = -128, 127    # ITU-T H.264 7.4.3.2: luma offsets (spec limits, not parameters)
-MV_MAX_X, MV_MAX_Y = 2 ** 11, 2 ** 9   # ITU-T H.264 Table A-1, level 5.1 motion-vector range: 2048 and 512 px
+MV_MAX_X, MV_MAX_Y = 2048, 512   # ITU-T H.264 Table A-1, level 5.1 motion-vector range (spec limits)
 INPUT = "X"
 
 

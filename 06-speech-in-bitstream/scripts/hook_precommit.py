@@ -11,10 +11,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import conf  # noqa: E402
 
 
-def added_lines():
-    """(path, line number, text) of every line the staged commit adds, in the whole repository."""
-    diff = subprocess.run(["git", "-C", str(conf.REPO), "diff", "--cached", "-U0", "--no-color", "--no-ext-diff"],
-                          capture_output=True, check=True).stdout.decode("utf-8", errors="replace")
+def added_lines(rev=None):
+    """(path, line number, text) of every line the staged commit adds (or commit rev adds), in the whole repository.
+    core.quotePath=false: a file name outside ASCII is printed as it is, not quoted and escaped (Zcode 213)."""
+    cmd = ["git", "-c", "core.quotePath=false", "-C", str(conf.REPO)]
+    cmd += (["show", "--format=", "-U0", "--no-color", "--no-ext-diff", rev] if rev else
+            ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff"])
+    diff = subprocess.run(cmd, capture_output=True, check=True).stdout.decode("utf-8", errors="replace")
     path, n = None, 0
     for line in diff.splitlines():
         if line.startswith("+++ "):
@@ -33,7 +36,8 @@ def main():
     for path, n, text in added_lines():
         if path.startswith(exp_rel):
             continue                       # already checked above, with the exemption of conf.py's PLACE
-        if pathlib.PurePosixPath(path).suffix in conf.CODE_SUFFIXES and conf.PLACE.search(text):
+        if pathlib.PurePosixPath(path).suffix in conf.CODE_SUFFIXES and conf.PLACE.search(text) \
+                and not (n == 1 and text.startswith(conf.SHEBANG)):
             others.append(f"{path}:{n}: machine place: {text.strip()[:100]}")
     for o in others:
         print(o)

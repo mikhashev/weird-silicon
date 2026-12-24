@@ -27,6 +27,12 @@ Properties that must stay covered (each was a real error, outside review, team c
 | the check flags every planted violation it can see statically (16 kinds) | `conf.py` at `80cbb9f` (caught 3 of 16) |
 | `--resume` keeps the best float state of the interrupted run | `kws_train.py` at `80cbb9f` |
 | the hooks refuse a commit that adds a machine place | `80cbb9f` (no hooks) |
+| the check sees new kinds: cwd, interpreter prefix, location variables, system folders, parameters by name, code in `results/` and `phone/` | `conf.py` at `8ec7823` |
+| the check reports hooks that are not enabled | `conf.py` at `8ec7823` |
+| pre-commit sees a machine place in a file whose name is not ASCII | `hook_precommit.py` at `8ec7823` |
+| pre-push refuses an outgoing commit with a machine place made with `--no-verify` on another branch | `hook_prepush.py` at `8ec7823` |
+| a resumed run ends with the weights of an uninterrupted one, bit for bit (CPU) | `kws_train.py` at `80cbb9f` |
+| commit-msg lets git's merge message through | `hook_commitmsg.py` at `8ec7823` |
 
 ## No machine places and no constants in code
 
@@ -37,8 +43,10 @@ Properties that must stay covered (each was a real error, outside review, team c
   `local.example.json` lists its keys. There are no defaults: a missing file or key stops the script by name.
 - Code finds paths inside the repository from its own location; no code names the experiment's folder.
 - `python scripts/conf.py check` scans the committed code for machine places, folder names and registered parameters
-  copied as literals (and class lists); it must report 0 findings before a commit. The only exemption is the line
-  that defines the check's own patterns, marked `# check: pattern definition`.
+  copied as literals or under a setting's name, class lists, unreadable files, and hooks that are not enabled; it
+  must report 0 findings before a commit. Its own pattern (the `PLACE` assignment in `conf.py`, found by the parser)
+  is the only line it skips. "The same number with another meaning" goes into `EXCEPTIONS` in `conf.py` (file,
+  number, the code it sits in, the reason) — never change a number or hide it in arithmetic to pass the check.
 - What the check cannot see, by construction: values computed at run time (`2026 * 10000 + 1224`), paths assembled
   from pieces, and numbers in `GENERIC` (each listed there with the reason it cannot be told from ordinary
   arithmetic). Review still reads for these.
@@ -47,13 +55,15 @@ Properties that must stay covered (each was a real error, outside review, team c
 
 ## Hooks (Mike, team chat 208)
 
-Enabled for this worktree only: `git config --worktree core.hooksPath <the experiment folder>/hooks`.
+Enabled for this worktree only: `git config --worktree core.hooksPath <the experiment folder>/hooks` (in a plain
+clone: without `--worktree`). A fresh clone has them off; `conf.py check` then reports it with the command.
 
 - `pre-commit`: `conf.py check --staged` (what the commit contains) and the machine-place pattern over every line the
   commit adds anywhere in the repository.
 - `commit-msg`: English, `type(scope): subject` with a type from `settings.json`, "team chat N" instead of a bare
   `#N`, a body of at most 15 lines.
-- `pre-push`: `conf.py check`, the data tests, the carrier tests and the regression set, with the Python named in
+- `pre-push`: first the added lines of every outgoing commit (also one made with `--no-verify` on another branch),
+  then `conf.py check`, the data tests, the carrier tests and the regression set, with the Python named in
   `local.json` (`python`); nothing is pushed if one fails.
 - `--no-verify` is a deliberate exception and is said in the commit message.
 

@@ -67,6 +67,8 @@ def card_holder():
 #   parameter       a number of settings.json written as a literal in stage 3 code, unless it is in GENERIC below;
 #                   a count derived from settings (DERIVED); a string of settings.json (file names, the codec folder)
 #   class list      a list, tuple or set with three or more class names, on one line or several; also in .json files
+#   by name         a number assigned or passed under the name of a training, decoding, feature or test setting
+#   hooks           this folder's git hooks are not enabled where the check runs
 #   unreadable      a Python file that does not parse is a finding, never skipped
 # The only exemption is the assignment of PLACE in this file (found by the parser, not by a comment marker).
 # What it cannot see: values computed at run time (2026 * 10000 + 1224) and paths assembled from pieces; AGENTS.md.
@@ -75,13 +77,17 @@ PLACE = re.compile(
     r"(?<![\w$])[A-Za-z]:(?:\\\\|\\|/)(?!/)[\w.~-]+"
     r"|(?<![\w.:/}$)])/(?:home|Users|data|opt|srv|root|workspace|scratch|media|Volumes|mnt|c)/[\w.-]+"
     r"|\\\\[\w.$-]+\\"                                                   # a UNC share: \\server\
-    r"|Path\.home\(|expanduser|expandvars|getcwd\(|\$\{?HOME\b|\$env:\w+"
-    r"|%(?:USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP)%"
-    r"|(?:environ|getenv)\W+(?:get\W+)?(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP)\b"
+    r"|Path\.home\(|Path\.cwd\(|expanduser|expandvars|getcwd\(|sys\.prefix|getuserbase|getusersitepackages"
+    r"|\$\{?HOME\b|\$env:\w+"
+    r"|%(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR)%"
+    r"|(?:environ|getenv)\W+(?:get\W+)?(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR|XDG_\w+)\b"
+    r"|(?<![\w.:/}$)])/(?:etc|usr|var|tmp|dev)/[\w.-]+"
     r"|(?<![\w/])~/[\w.]|\.dpc\b")
 
 CODE_SUFFIXES = {".py", ".sh", ".html", ".js", ".json", ".ps1", ".bat"}
-DATA_DIRS = ("results/", "data/", "phone/", "phone30/")          # recorded data, not code
+DATA_DIRS = ("results/", "data/", "phone/", "phone30/")          # recorded data ... and some code (Zcode 213):
+SHEBANG = "#!/" + "usr/bin/env "                                  # in two pieces, so this line is no finding
+DATA_SUFFIXES = {".json"}                                         # in them only data files are skipped
 NOT_CODE_JSON = {"settings.json", "local.example.json"}           # the parameters and the place-name template
 # scripts of the closed stages 1 and 2 keep their internal constants: they are the record of what ran
 # (machine places, folder names and class lists are still checked in them)
@@ -95,6 +101,19 @@ GENERIC = {
 }
 DERIVED = {12: "the class count, len(conf.CLASSES)"}
 GENERIC_STR = {"float32", "zeros", "strong_wolfe"}
+# "the same number, another meaning": an explicit exception per file, value and the code it sits in, with the reason
+# (Zcode team chat 213: never change a number or hide it in arithmetic to pass the check)
+EXCEPTIONS = {
+    ("kws_judge_b.py", 12, "round(accs[i], 12)"): "decimal places before the tie-break, not the class count; the judge's "
+                                                  "code stays as it was when (B) was computed",
+    ("kws_carrier.py", 2048, "MV_MAX_X, MV_MAX_Y"): "ITU-T H.264 Table A-1, level 5.1 horizontal motion range",
+    ("kws_carrier.py", 512, "MV_MAX_X, MV_MAX_Y"): "ITU-T H.264 Table A-1, level 5.1 vertical motion range, not nfft",
+    ("test_kws_data.py", 40, "db[0] - db[2]"): "40 dB between tones of amplitude 1 and 0.01, not n_mel",
+    ("hook_prepush.py", 40, '"0" * 40'): "git's null object name is 40 zeros, not n_mel",
+}
+# a numeric literal assigned or passed under the name of one of these settings is a copied parameter even when its
+# value is generic (batch = 64, lr_float = 0.5); "seed" is left out: graphs and tests use their own seeds
+NAMED = ("train", "exact", "features", "test")
 
 
 def _leaves(d, out):
@@ -192,7 +211,7 @@ def scan(rel: str, text: str, names, nums, strs):
             found.append((e.lineno or 0, "unreadable", f"does not parse: {e.msg}"))
     exempt = _place_lines(rel, tree)
     for i, line in enumerate(lines, 1):
-        if i in exempt:
+        if i in exempt or (i == 1 and line.startswith(SHEBANG)):   # the portable shebang, not a place
             continue
         if PLACE.search(line):
             found.append((i, "machine place", line.strip()[:100]))
@@ -203,7 +222,31 @@ def scan(rel: str, text: str, names, nums, strs):
         for ln in _class_lists_py(tree):
             found.append((ln, "class list", lines[ln - 1].strip()[:100]))
         if STAGE3.match(name):
+            keynames = {k for sec in NAMED for k in S[sec] if not k.startswith("_")}
+
+            def excepted(v, ln):
+                return any(f == name and float(val) == float(v) and snip in lines[ln - 1]
+                           for (f, val, snip) in EXCEPTIONS)
+
+            def numeric(node):
+                if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+                    node = node.operand
+                return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) \
+                    and not isinstance(node.value, bool)
             for node in ast.walk(tree):
+                named = None
+                if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    named = (node.targets[0].id, node.value)
+                elif isinstance(node, ast.keyword) and node.arg:
+                    named = (node.arg, node.value)
+                elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument" and node.args \
+                        and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    opt = node.args[0].value.lstrip("-").replace("-", "_")
+                    for kw in node.keywords:
+                        if kw.arg == "default":
+                            named = (opt, kw.value)
+                if named and named[0].lower() in keynames and numeric(named[1]):
+                    found.append((named[1].lineno, "parameter by name", lines[named[1].lineno - 1].strip()[:100]))
                 v = None
                 if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
                     v = node.operand.value
@@ -212,7 +255,7 @@ def scan(rel: str, text: str, names, nums, strs):
                     v = node.value
                 if isinstance(v, bool) or v is None:
                     continue
-                if isinstance(v, (int, float)) and float(v) in nums:
+                if isinstance(v, (int, float)) and float(v) in nums and not excepted(v, node.lineno):
                     found.append((node.lineno, "parameter literal", lines[node.lineno - 1].strip()[:100]))
                 elif isinstance(v, str) and v in strs:
                     found.append((node.lineno, "parameter literal", lines[node.lineno - 1].strip()[:100]))
@@ -230,10 +273,20 @@ def check(target: pathlib.Path = EXP, staged: bool = False) -> int:
     names = {n for d in (EXP.name, target.name) for n in (d, re.sub(r"^\d+[a-z]?-", "", d))}   # with and without "06-"
     bad = 0
     for rel, text in tracked_files(target, staged):
-        if pathlib.PurePosixPath(rel).suffix not in CODE_SUFFIXES or rel.startswith(DATA_DIRS):
+        suffix = pathlib.PurePosixPath(rel).suffix
+        if suffix not in CODE_SUFFIXES or (rel.startswith(DATA_DIRS) and suffix in DATA_SUFFIXES):
             continue
         for line, kind, txt in scan(rel, text, names, nums, strs):
             print(f"{rel}:{line}: {kind}: {txt}")
+            bad += 1
+    if target.resolve() == EXP:
+        hp = subprocess.run(["git", "-C", str(REPO), "config", "--get", "core.hooksPath"], capture_output=True, text=True)
+        want = (EXP / "hooks").resolve()
+        got = (REPO / hp.stdout.strip()).resolve() if hp.stdout.strip() else None
+        if got != want:
+            print(f"hooks: not enabled here (core.hooksPath is {hp.stdout.strip() or 'unset'}); enable them with "
+                  f"git config --worktree core.hooksPath {EXP.relative_to(REPO).as_posix()}/hooks "
+                  "(or without --worktree in a plain clone)")
             bad += 1
     print(f"{bad} finding(s)")
     return 1 if bad else 0
