@@ -128,10 +128,37 @@ def main():
           f"{counts.tolist()}; val {len(vy)}; device {dev}", flush=True)
 
     total = a.steps_float + a.steps_qat
+
+    def evaluate(step, ph, loss_v):
+        """exact integer validation (what the decoder computes) and the float relaxation beside it; the best exact
+        result over ALL evaluations, step 0 included, is kept (review 2026-12-24: the initial model is a candidate)."""
+        nonlocal best
+        model.eval()
+        with torch.no_grad():
+            ev = accuracy_exact(model, g, vx, vy, a.eval_batch)
+            evf = accuracy_exact(model, g, vx, vy, a.eval_batch, mode="float")
+        model.train()
+        rec = {"step": step, "phase": ph, "loss": loss_v, "val": ev, "val_float": evf,
+               "sec_per_step": (time.time() - t0) / max(1, step - step0)}
+        log.write(json.dumps(rec) + "\n")
+        log.flush()
+        print(f"step {step} {ph} loss {loss_v} val int {ev['acc']:.4f} float {evf['acc']:.4f} "
+              f"ties {ev['tie_share']:.4f} {rec['sec_per_step']:.3f} s/step", flush=True)
+        new_best = ev["acc"] > best["acc"]
+        if new_best:
+            best = dict(ev, step=step, phase=ph)
+        ck = {"state": model.state_dict(), "step": step, "graph": a.graph, "seed": a.seed, "best": best,
+              "tables": {k: torch.from_numpy(v).to(torch.int32) for k, v in model.int_tables().items()},
+              "args": vars(a)}
+        torch.save(ck, out / "checkpoint.pt")
+        if new_best:
+            torch.save(ck, out / "best.pt")
     log = open(out / "log.jsonl", "a", encoding="utf-8")
+    t0 = time.time()
+    if step0 == 0:
+        evaluate(0, "init", None)
     opt = None
     phase = None
-    t0 = time.time()
     for step in range(step0, total):
         ph = "float" if step < a.steps_float else "qat"
         if ph != phase:
@@ -155,26 +182,7 @@ def main():
 
         last = step == total - 1
         if (step + 1) % a.eval_every == 0 or last:
-            model.eval()
-            with torch.no_grad():
-                ev = accuracy_exact(model, g, vx, vy, a.eval_batch)
-            model.train()
-            rec = {"step": step + 1, "phase": ph, "loss": loss.item(), "val": ev,
-                   "sec_per_step": (time.time() - t0) / (step + 1 - step0)}
-            log.write(json.dumps(rec) + "\n")
-            log.flush()
-            print(f"step {step + 1} {ph} loss {loss.item():.3f} val acc {ev['acc']:.4f} ties {ev['tie_share']:.4f} "
-                  f"{rec['sec_per_step']:.3f} s/step", flush=True)
-            if ph == "qat" and ev["acc"] > best["acc"]:
-                best = dict(ev, step=step + 1)
-                new_best = True
-            else:
-                new_best = False
-            ck = {"state": model.state_dict(), "step": step + 1, "graph": a.graph, "seed": a.seed, "best": best,
-                  "tables": {k: torch.from_numpy(v) for k, v in model.int_tables().items()}, "args": vars(a)}
-            torch.save(ck, out / "checkpoint.pt")
-            if new_best:
-                torch.save(ck, out / "best.pt")
+            evaluate(step + 1, ph, loss.item())
             if a.device == "cuda" and not last:
                 holder = card_holder()
                 if holder and not a.card_may_be_held:

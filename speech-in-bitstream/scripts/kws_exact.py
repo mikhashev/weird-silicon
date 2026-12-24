@@ -103,6 +103,8 @@ def main():
            "mismatching_clips": len(bad), "first_mismatches": bad[:20], "bframes_bytes": len(bframes)}
     pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     print(f"{a.decoder}: {len(x) - len(bad)}/{len(x)} clips bit-exact on all {n_frames} frames")
+    if bad:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

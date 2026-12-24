@@ -74,3 +74,7 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 
 - Reviewed by Anti (team chat 146, 167), Zcode (148, 168) and Johnny (164); their fixes applied in drafts 3b, 3c and 3d. Step 3.0b is closed on every decoder, iPhone included (team chat 150).
 - Frozen 2026-12-24. Next: train on Mike's separate word. What is chosen later on training and validation data (the graph inside the 32,768 budget, the training settings, the ridge weight of (B)) enters as dated notes at the end, all before the test is read once; nothing above is edited after the freeze.
+
+## Dated notes (after the freeze; nothing above is edited)
+
+**1. 2026-12-24, correction of section 9 (Mike team chat 177, outside review; stage 2 PREREG dated note 4).** Section 9's "upstream's 1,152-parameter graph does not beat a linear filter of its reach as a speech mask" is withdrawn: no stage 2 run trained through the integer arithmetic (the ideal-ratio-mask runs were 5 float epochs with `--epochs2 0`; `train22b.py` has no QAT stage), and the untrained network (+0.63 dB) was close to (B) (+0.72 dB). Stage 2 shows only that short float-only training made the graph worse. The stage 3 code takes the lessons on: `kws_train.py` has a float phase followed by QAT, the untrained network and every exact evaluation are checkpoint candidates, float and integer validation are logged side by side, and the network and (B) are both fitted by class-balanced cross-entropy; every gate script exits 1 on a failed required check.

@@ -90,7 +90,7 @@ def main():
     def decode(pre, post):
         rc, so, se = run_ffmpeg(pre, post, out / "step30b.h264")
         if rc != 0:
-            return {"ok": False, "reason": "ffmpeg exit " + str(rc), "stderr": se[-300:]}
+            return {"ok": False, "reason": "ffmpeg exit " + str(rc), "stderr": se[-300:], "_se": se}
         buf = np.frombuffer(so, np.uint8)
         if buf.size % (W * H):
             return {"ok": False, "reason": f"size {buf.size}", "stderr": se[-200:]}
@@ -119,7 +119,19 @@ def main():
         print(f"{name}: {tag} frames={dd.get('frames')} md5={str(dd.get('bframe_md5'))[:8]}{extra}", flush=True)
     print(f"sim sha256 {sim_sha[:12]}  distinct slice tables {tables_distinct}/{MBH}  "
           f"saturated {res['saturated_pixels_pct']}%  distinct blocks {res['distinct_16x16_blocks']}/{MBW*MBH}", flush=True)
+    # gate: software is required; each NVDEC path is PASS, FAIL or (with --gpu-optional, when the path could not
+    # run at all) SKIP. Any FAIL exits 1, so a failed check can never pass as a successful process.
+    gpu_optional = "--gpu-optional" in sys.argv
+    status = {}
+    for name, dd in res["decoders"].items():
+        ok = bool(dd.get("ok", dd.get("match")))
+        ran = dd.get("frames") is not None
+        status[name] = "PASS" if ok else ("SKIP" if (name != "ffmpeg_sw" and gpu_optional and not ran) else "FAIL")
+    res["status"] = status
     (out / "step30b_result.json").write_text(json.dumps(res, indent=1))
+    print("status:", status, flush=True)
+    if any(v == "FAIL" for v in status.values()):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

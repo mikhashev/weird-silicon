@@ -156,6 +156,12 @@ def main():
         print(f"--- {key} rc={r['exit_code']}\n{r['stdout']}{r['stderr']}")
     print("--- audit rc=", rc)
     print(out + err)
+    failed = [f"frame {k}" for k, v in report["reference_check"].items() if v["result"] != "MATCH"]
+    if rc != 0:
+        failed.append(f"audit_zero_residual exit {rc}")
+    print("gate:", "FAIL " + ", ".join(failed) if failed else "PASS", flush=True)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
