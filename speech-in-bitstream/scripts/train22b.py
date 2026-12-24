@@ -128,7 +128,7 @@ def freq_ramp(h, w, y0=None, dev="cpu"):  # bin index of each row of the packed 
     return rows
 
 
-def predict(model, X, dev, freq, batch=256, quantize=True):
+def predict(model, X, dev, freq, batch=32, quantize=True):
     out = []
     ramp = freq_ramp(TILE, TILE, dev=dev)
     with torch.no_grad():
@@ -142,6 +142,8 @@ def predict(model, X, dev, freq, batch=256, quantize=True):
 
 def run(a):
     dev = torch.device(a.device); torch.manual_seed(a.seed)
+    if dev.type == "cuda":  # the card is shared with Strata (it grows its KV cache): cap what this process may take
+        torch.cuda.set_per_process_memory_fraction(a.gpu_frac, 0)
     man = json.loads(pathlib.Path(a.manifest).read_text())
     sp_tr, nz_tr = Store(f"{a.cache}/train_speech.npz"), Store(f"{a.cache}/train_noise.npz")
     sp_va, nz_va = Store(f"{a.cache}/val_speech.npz"), Store(f"{a.cache}/val_noise.npz")
@@ -222,9 +224,9 @@ def main():
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--device", default="cuda")
     ap.add_argument("--epochs1", type=int, default=20); ap.add_argument("--lr1", type=float, default=0.1)
     ap.add_argument("--pool", type=int, default=4096); ap.add_argument("--repool", type=int, default=5)
-    ap.add_argument("--batch", type=int, default=256); ap.add_argument("--val-stride", type=int, default=4)
+    ap.add_argument("--batch", type=int, default=128); ap.add_argument("--val-stride", type=int, default=4)
     ap.add_argument("--ridge", type=float, nargs="*", default=[1e-6, 1e-4, 1e-2])
-    ap.add_argument("--freq-channel", action="store_true")
+    ap.add_argument("--freq-channel", action="store_true"); ap.add_argument("--gpu-frac", type=float, default=0.28)
     a = ap.parse_args()
     run(a) if a.cmd == "run" else baseline(a)
 
