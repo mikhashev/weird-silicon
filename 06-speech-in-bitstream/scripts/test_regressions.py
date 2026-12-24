@@ -32,6 +32,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   prepush_history_range  pre-push over a range of several commits: an old literal and a path in recorded text in
                      the middle of the history pass (Mike team chat 222), a machine place in code there is refused
   check_catches_escaped_unc  a UNC share written escaped (repr, JSON) is a finding in code and in recorded text
+  cublas_set_before_torch  kws_train.py and kws_speed.py set CUBLAS_WORKSPACE_CONFIG before importing torch, so
+                     --deterministic runs on CUDA (the first speed check stopped without it)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -60,6 +62,7 @@ OLD_REVIEW2 = "80cbb9f"     # before the fixes of the reviews in team chat 205-2
 OLD_REVIEW3 = "8ec7823"     # before the fixes of the reviews in team chat 212-213 (hook holes, broader check)
 OLD_TEXT = "3a68d4f"        # before recorded text (logs, results) was checked for machine places
 OLD_REVIEW4 = "cb9037a"     # before the fixes of the reviews in team chat 220-221 and Mike 222
+OLD_CUBLAS = "7d7e18c"       # before the cuBLAS workspace was set for deterministic CUDA (the speed check stopped)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -581,6 +584,28 @@ with contextlib.redirect_stdout(buf):
 out = buf.getvalue().splitlines()
 missed = [f for f in ("scripts/kws_unc.py", "results/unc.json") if not any(o.startswith(f + ":") for o in out)]
 verdict(not missed, "both caught" if not missed else "missed: " + ", ".join(missed))
+'''),
+    "cublas_set_before_torch": (OLD_CUBLAS, PRELUDE + r'''
+import ast
+bad = []
+for name in ("kws_train.py", "kws_speed.py"):
+    f = scripts_dir / name
+    if not f.exists():
+        bad.append(f"{name} missing")
+        continue
+    tree = ast.parse(f.read_text(encoding="utf-8"))
+    set_line = import_line = None
+    for node in tree.body:
+        if import_line is None and isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.name if isinstance(node, ast.Import) else (node.module or "")).split(".")[0] == "torch"
+                for a in (node.names if isinstance(node, ast.Import) else [node])):
+            import_line = node.lineno
+        src = ast.get_source_segment(f.read_text(encoding="utf-8"), node) or ""
+        if set_line is None and "CUBLAS_WORKSPACE_CONFIG" in src and "environ" in src:
+            set_line = node.lineno
+    if set_line is None or import_line is None or set_line > import_line:
+        bad.append(f"{name}: set at {set_line}, torch imported at {import_line}")
+verdict(not bad, "set before torch in both" if not bad else "; ".join(bad))
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

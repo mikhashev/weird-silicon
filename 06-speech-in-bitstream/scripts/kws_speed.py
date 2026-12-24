@@ -16,8 +16,14 @@ import sys
 import threading
 import time
 
-import numpy as np
-import torch
+import os
+
+# deterministic algorithms on CUDA need a fixed cuBLAS workspace, set before torch is imported (the first
+# speed check stopped on it); the same setting as kws_judge_b.py
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
 import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
