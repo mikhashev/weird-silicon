@@ -22,5 +22,8 @@ PASS  exit_kws_exact
 PASS  exit_judge_b
       old 7b1601a: exit 10  VIOLATED: exit code 0 with the chosen lambda stopped at max_iter
       new HEAD: exit 0  HOLDS: exit code 1 with the chosen lambda stopped at max_iter
+PASS  no_hardcoding
+      old dac5ce7: exit 10  VIOLATED: 70 finding(s)
+      new HEAD: exit 0  HOLDS: 0 finding(s)
 
-8/8 regression checks behave as required (caught on the old code, hold on the new)
+9/9 regression checks behave as required (caught on the old code, hold on the new)
