@@ -268,15 +268,21 @@ def scan(rel: str, text: str, names, nums, strs):
     return sorted(set(found))
 
 
-def check(target: pathlib.Path = EXP, staged: bool = False) -> int:
+def file_findings(rel: str, text: str, target_name: str = None):
+    """the findings of one file of this folder (path relative to it), with the same rules as check: used by check and
+    by pre-push for the files of each outgoing commit."""
     nums, strs = registered_literals()
-    names = {n for d in (EXP.name, target.name) for n in (d, re.sub(r"^\d+[a-z]?-", "", d))}   # with and without "06-"
+    names = {n for d in (EXP.name, target_name or EXP.name) for n in (d, re.sub(r"^\d+[a-z]?-", "", d))}
+    suffix = pathlib.PurePosixPath(rel).suffix
+    if suffix not in CODE_SUFFIXES or (rel.startswith(DATA_DIRS) and suffix in DATA_SUFFIXES):
+        return []
+    return scan(rel, text, names, nums, strs)
+
+
+def check(target: pathlib.Path = EXP, staged: bool = False) -> int:
     bad = 0
     for rel, text in tracked_files(target, staged):
-        suffix = pathlib.PurePosixPath(rel).suffix
-        if suffix not in CODE_SUFFIXES or (rel.startswith(DATA_DIRS) and suffix in DATA_SUFFIXES):
-            continue
-        for line, kind, txt in scan(rel, text, names, nums, strs):
+        for line, kind, txt in file_findings(rel, text, target.name):
             print(f"{rel}:{line}: {kind}: {txt}")
             bad += 1
     if target.resolve() == EXP:

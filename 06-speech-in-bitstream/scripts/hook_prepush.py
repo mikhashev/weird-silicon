@@ -31,10 +31,22 @@ def outgoing_commits(stdin_text):
 
 
 def outgoing_places(stdin_text):
+    """each outgoing commit: its files inside this folder get the full check of conf.py (the same rules as
+    pre-commit, its exemptions included); its added lines elsewhere get the machine-place pattern."""
     from hook_precommit import added_lines
+    prefix = conf.EXP.relative_to(conf.REPO).as_posix() + "/"
     bad = []
     for sha in outgoing_commits(stdin_text):
+        changed = subprocess.run(["git", "-c", "core.quotePath=false", "-C", str(conf.REPO), "show", "--format=",
+                                  "--name-only", "--diff-filter=AMR", sha], capture_output=True, text=True,
+                                 check=True).stdout.split("\n")
+        for path in (p for p in changed if p.startswith(prefix)):
+            blob = subprocess.run(["git", "-C", str(conf.REPO), "show", f"{sha}:{path}"], capture_output=True)
+            for line, kind, txt in conf.file_findings(path[len(prefix):], blob.stdout.decode("utf-8", "replace")):
+                bad.append(f"{sha[:8]} {path}:{line}: {kind}: {txt}")
         for path, n, text in added_lines(sha):
+            if path.startswith(prefix):
+                continue
             if pathlib.PurePosixPath(path).suffix in conf.CODE_SUFFIXES and conf.PLACE.search(text) \
                     and not (n == 1 and text.startswith(conf.SHEBANG)):
                 bad.append(f"{sha[:8]} {path}:{n}: machine place: {text.strip()[:100]}")

@@ -458,7 +458,8 @@ def acc(model, g, x, y, batch, mode="exact"):
 K.accuracy_exact = acc
 def args(out):
     return ["kws_train.py", "--feats", str(work), "--out", str(out), "--device", "cpu", "--steps-float", "4",
-            "--steps-qat", "4", "--batch", "2", "--eval-every", "2", "--eval-batch", "8", "--seed", "3"]
+            "--steps-qat", "4", "--batch", "2", "--eval-every", "2", "--eval-batch", "8", "--seed", "3",
+            "--deterministic"]       # without it two uninterrupted CPU runs differ too (index backward)
 sys.argv = args(work / "a"); K.main()                          # uninterrupted
 state["exact"], state["stop_at"] = 0, 3                        # stops before the evaluation of step 4
 sys.argv = args(work / "b")

@@ -31,8 +31,26 @@ PASS  resume_keeps_best_float
 PASS  hook_refuses_bad_commit
       old 80cbb9f: exit 10  VIOLATED: the commit with a machine place went through
       new HEAD: exit 0  HOLDS: refused: 1 finding(s)
+PASS  check_catches_planted_2
+      old 8ec7823: exit 10  VIOLATED: caught 0 of 13; missed: path_cwd, sys_prefix, conda, programs, etc, usr, tmp, dev, batch, lr_float, add_arg, a run script in results/, a page in phone/
+      new HEAD: exit 0  HOLDS: caught 13 of 13
+PASS  check_requires_hooks
+      old 8ec7823: exit 10  VIOLATED: exit 0, nothing said about the hooks
+      new HEAD: exit 0  HOLDS: hooks: not enabled here (core.hooksPath is unset); enable them with git config --worktree 
+PASS  hook_refuses_nonascii_path
+      old 8ec7823: exit 10  VIOLATED: the commit with a machine place in a non-ASCII file went through
+      new HEAD: exit 0  HOLDS: refused
+FAIL  prepush_scans_outgoing
+      old 8ec7823: exit 10  VIOLATED: the side branch with a machine place was pushed
+      new HEAD: exit 1  (no output)
+FAIL  resume_continues_exactly
+      old 80cbb9f: exit 10  VIOLATED: 12137 weights differ after the resume
+      new HEAD: exit 10  VIOLATED: 317 weights differ after the resume
+PASS  commitmsg_accepts_merge
+      old 8ec7823: exit 10  VIOLATED: refused: commit-msg: first line must be 'type(scope): subject' with type in ['feat', 'fix
+      new HEAD: exit 0  HOLDS: accepted
 PASS  no_hardcoding
-      old dac5ce7: exit 10  VIOLATED: 100 finding(s)
+      old dac5ce7: exit 10  VIOLATED: 119 finding(s)
       new HEAD: exit 0  HOLDS: 0 finding(s)
 
-12/12 regression checks behave as required (caught on the old code, hold on the new)
+16/18 regression checks behave as required (caught on the old code, hold on the new)
