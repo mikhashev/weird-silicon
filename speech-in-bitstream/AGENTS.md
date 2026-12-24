@@ -22,12 +22,15 @@ Properties that must stay covered (each was a real error, outside review, team c
 | QAT really runs: some training forward uses the exact integer arithmetic | `train22b.py` at `123a95a` |
 | the untrained network (epoch / step 0) is a checkpoint candidate | `train22b.py` at `123a95a`, `kws_train.py` at `5d52f9d` |
 | a failed required check exits non-zero | `step30b.py`, `baseline.py` at `123a95a`; `kws_exact.py` at `5d52f9d` |
+| judge (B) exits non-zero when its chosen lambda did not converge | `kws_judge_b.py` at `7b1601a` |
 
 ## Related rules from the same review
 
 - **A result is named after what actually ran.** Before a number closes a step, compare the run's real command
   line (the `.sh` or argv) with the pre-registered procedure and say which registered steps did not run. A review
   of a training result reads the settings first, then the numbers.
+- **Runs leave their trace in the repository.** Every run on data commits its command line, log and result JSON
+  under `results/`; weights may stay outside with their sha256 recorded.
 - **Gates fail loudly.** Every gate script exits non-zero on a failed required check; PASS, FAIL and SKIP are
   distinct, and SKIP is only for a path that could not run at all and is optional by declaration.
 - **Nothing runs on data or on the GPU without Mike's explicit word in the chat** for that step; the test part is

@@ -19,5 +19,8 @@ PASS  exit_baseline
 PASS  exit_kws_exact
       old 5d52f9d: exit 10  VIOLATED: exit code 0 with no clip bit-exact
       new HEAD: exit 0  HOLDS: exit code 1 with no clip bit-exact
+PASS  exit_judge_b
+      old 7b1601a: exit 10  VIOLATED: exit code 0 with the chosen lambda stopped at max_iter
+      new HEAD: exit 0  HOLDS: exit code 1 with the chosen lambda stopped at max_iter
 
-7/7 regression checks behave as required (caught on the old code, hold on the new)
+8/8 regression checks behave as required (caught on the old code, hold on the new)

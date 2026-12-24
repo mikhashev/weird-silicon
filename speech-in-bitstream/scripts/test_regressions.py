@@ -13,6 +13,7 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   exit_step30b       step30b.py exits non-zero when a required decoder check fails
   exit_baseline      baseline.py exits non-zero when the reference hashes or the audit fail
   exit_kws_exact     kws_exact.py exits non-zero when a clip is not bit-exact
+  exit_judge_b       kws_judge_b.py exits non-zero when its chosen lambda did not converge
 plus one check of the new code only (no old error to catch there, said so in the table):
   qat_kws_train      kws_train.py trains through the integer arithmetic
 
@@ -33,10 +34,11 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 PY = sys.executable
 OLD_STAGE2 = "123a95a"      # the pushed state the outside review read
 OLD_STAGE3 = "5d52f9d"      # stage 3 code before the review fixes
+OLD_JUDGE = "7b1601a"       # kws_judge_b.py before the convergence gate (Zcode #187)
 
 PRELUDE = r'''
 import os, sys, json, copy, pathlib, tempfile, types
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
+os.environ["CUDA_VISIBLE_DEVICES"] = "-1"   # an empty value does not hide the card here (Zcode #187)
 import numpy as np, torch
 tree = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(tree / "speech-in-bitstream" / "scripts"))
@@ -184,6 +186,22 @@ except SystemExit as e:
     code = e.code if isinstance(e.code, int) else 1
 verdict(code != 0, f"exit code {code} with no clip bit-exact")
 '''),
+    "exit_judge_b": (OLD_JUDGE, PRELUDE + r'''
+import kws_judge_b as J
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 48), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+J.SOLVER["max_iter"] = 1          # the solver stops long before it converges
+sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu"]
+code = 0
+try:
+    J.main()
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+verdict(code != 0, f"exit code {code} with the chosen lambda stopped at max_iter")
+'''),
 }
 
 
@@ -196,7 +214,7 @@ def extract(rev: str, dest: pathlib.Path) -> None:
 
 def run_check(name: str, code: str, tree: pathlib.Path) -> tuple:
     r = subprocess.run([PY, "-c", code, str(tree)], capture_output=True, text=True, timeout=900,
-                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1"))
+                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1"))
     line = next((l for l in r.stdout.splitlines() if l.startswith(("HOLDS", "VIOLATED"))), "")
     return r.returncode, line or (r.stderr.strip().splitlines() or ["(no output)"])[-1]
 
