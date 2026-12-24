@@ -27,7 +27,7 @@ So position-dependent weights at 16×16 granularity are possible within a slice,
 
 **Step 3.0 (team chat 140, 141; `scripts/step30.py`, `d64cec3`).** One B-frame with 16 entries per list, 16 slices and a per-macroblock `ref_idx`, bit-exact on FFmpeg software, NVDEC (`h264_cuvid`) and Chrome WebCodecs and both iPhones. Two gaps the reviewers found (team chat 146, 148): all 16 slices shared one weight table, and the `-hwaccel cuda` run had silently fallen back to the CPU.
 
-**Step 3.0b (`scripts/step30b.py`, `afa571f`).** A B-frame where **every one of the 16 slices carries a different weight table** (16/16 distinct), weights include negatives, motion vectors are non-zero and only 4.5 % of pixels saturate (246/256 output blocks differ). Bit-exact against the simulator on FFmpeg software, NVDEC `h264_cuvid -fps_mode passthrough`, NVDEC `-hwaccel cuda -threads 4` **confirmed running on the GPU** (`NVDEC capabilities`, `pix_fmt: cuda`, no silent fallback; above ~10 threads `-hwaccel cuda` fails with 16 entries, team chat 148) and desktop Chrome WebCodecs (hardware NV12, software I420). The iPhone leg is the last check.
+**Step 3.0b (`scripts/step30b.py`, `afa571f`).** A B-frame where **every one of the 16 slices carries a different weight table** (16/16 distinct), weights include negatives, motion vectors are non-zero and only 4.5 % of pixels saturate (246/256 output blocks differ). Bit-exact against the simulator on FFmpeg software, NVDEC `h264_cuvid -fps_mode passthrough`, NVDEC `-hwaccel cuda -threads 4` **confirmed running on the GPU** (`NVDEC capabilities`, `pix_fmt: cuda`, no silent fallback; above ~10 threads `-hwaccel cuda` fails with 16 entries, team chat 148), desktop Chrome WebCodecs (hardware NV12, software I420) and an iPhone (Safari, all three WebCodecs modes, team chat 150; the stream it decoded has the same sha256 as `phone30/step30b.h264`). The carrier holds about 32,000 parameters with a distinct table per slice on every decoder we have.
 
 So a 32-frame network may use many more than 1,152 parameters (16 entries × many slices × 32 frames), and every decoder holds a distinct table per slice.
 
@@ -73,4 +73,4 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 ## 10. Open
 
 - Reviewed by Anti (team chat 146) and Zcode (148); their fixes applied in draft 3b. Johnny's round open.
-- Last machine check left: the iPhone leg of step 3.0b. Then freeze and, on Mike's word, train.
+- Step 3.0b is closed on every decoder, iPhone included (team chat 150). After Johnny's round: freeze, then train on Mike's word.
