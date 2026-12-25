@@ -34,6 +34,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   check_catches_escaped_unc  a UNC share written escaped (repr, JSON) is a finding in code and in recorded text
   cublas_set_before_torch  kws_train.py and kws_speed.py set CUBLAS_WORKSPACE_CONFIG before importing torch, so
                      --deterministic runs on CUDA (the first speed check stopped without it)
+  harness_ignores_git_dir  run under a hook's GIT_DIR, the harness's checks leave that repository alone (a pre-push
+                     run had reinitialised the real repository as bare)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -63,6 +65,7 @@ OLD_REVIEW3 = "8ec7823"     # before the fixes of the reviews in team chat 212-2
 OLD_TEXT = "3a68d4f"        # before recorded text (logs, results) was checked for machine places
 OLD_REVIEW4 = "cb9037a"     # before the fixes of the reviews in team chat 220-221 and Mike 222
 OLD_CUBLAS = "7d7e18c"       # before the cuBLAS workspace was set for deterministic CUDA (the speed check stopped)
+OLD_GITDIR = "edd118e"       # before the checks stopped inheriting GIT_DIR from a hook (the pre-push run made the repo bare)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -607,6 +610,24 @@ for name in ("kws_train.py", "kws_speed.py"):
         bad.append(f"{name}: set at {set_line}, torch imported at {import_line}")
 verdict(not bad, "set before torch in both" if not bad else "; ".join(bad))
 '''),
+    "harness_ignores_git_dir": (OLD_GITDIR, PRELUDE + r'''
+import importlib.util, subprocess as sp
+spec = importlib.util.spec_from_file_location("treg", scripts_dir / "test_regressions.py")
+T = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(T)
+clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+victim = pathlib.Path(tempfile.mkdtemp()) / "victim"          # a stand-in for the real repository
+sp.run(["git", "init", "-q", str(victim)], check=True, env=clean)
+before = (victim / ".git" / "config").read_text()
+os.environ["GIT_DIR"] = str(victim / ".git")                  # what git hands a pre-push hook
+name = "prepush_scans_outgoing"                               # a check that makes its own repositories
+T.run_check(name, T.CHECKS[name][1], (scripts_dir, codec, scripts_dir.parents[1]))
+del os.environ["GIT_DIR"]
+after = (victim / ".git" / "config").read_text()
+changed = sorted(set(after.splitlines()) ^ set(before.splitlines()))
+verdict(not changed, "the repository named by GIT_DIR is untouched" if not changed
+        else "the repository named by GIT_DIR was rewritten: " + "; ".join(l.strip() for l in changed))
+'''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree
 for m in [m for m in sys.modules if m == "conf"]:
@@ -653,8 +674,11 @@ def run_check(name: str, code: str, tree) -> tuple:
     scripts_dir = fresh / "t" / scripts_dir.relative_to(root)
     codec = fresh / "t" / codec.relative_to(root)
     try:
+        # git hands a hook GIT_DIR (the real repository); a check that runs `git init` or commits in its own temporary
+        # repository would then write to the real one (the pre-push run turned it bare), so no GIT_* reaches a check
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         r = subprocess.run([PY, "-c", code, str(scripts_dir), str(codec)], capture_output=True, text=True, timeout=900,
-                           env=dict(os.environ, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
+                           env=dict(env, CUDA_VISIBLE_DEVICES="-1", PYTHONDONTWRITEBYTECODE="1",
                                     HARNESS_SCRIPTS=str(HERE)))
     finally:
         shutil.rmtree(fresh, ignore_errors=True)       # no copies left behind (Anti 212, Zcode 213)
