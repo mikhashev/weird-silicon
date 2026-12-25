@@ -62,13 +62,16 @@ PASS  cublas_set_before_torch
       old 7d7e18c: exit 10  VIOLATED: kws_train.py: set at None, torch imported at 23; kws_speed.py: set at None, torch imported at 20
       new HEAD: exit 0  HOLDS: set before torch in both
 PASS  harness_ignores_git_dir
-      old edd118e: exit 10  VIOLATED: the repository named by GIT_DIR was rewritten: bare = false; bare = true; fetch = +refs/heads/*:refs/remotes/origin/*; hooksPath = 06-speech-in-bitstream/hooks; url = <home>\\AppData\\Local\\Temp\\tmp5gz_cs2s; [remote "origin"]
+      old edd118e: exit 10  VIOLATED: the repository named by GIT_DIR was rewritten: bare = false; bare = true; fetch = +refs/heads/*:refs/remotes/origin/*; hooksPath = 06-speech-in-bitstream/hooks; url = <home>\\AppData\\Local\\Temp\\tmp85qor93z; [remote "origin"]
       new HEAD: exit 0  HOLDS: the repository named by GIT_DIR is untouched
 PASS  prepush_skips_upstream_commits
       old c8f3a6a: exit 10  VIOLATED: refused for upstream's commit: ll && x
       new HEAD: exit 0  HOLDS: the merge of a published upstream commit was pushed
+PASS  check_allows_std_devices
+      old 4b04756: exit 10  VIOLATED: standard devices flagged; a machine's own device caught
+      new HEAD: exit 0  HOLDS: standard devices pass; a machine's own device caught
 PASS  no_hardcoding
       old dac5ce7: exit 10  VIOLATED: 118 finding(s)
       new HEAD: exit 0  HOLDS: 0 finding(s)
 
-24/24 regression checks behave as required (caught on the old code, hold on the new)
+25/25 regression checks behave as required (caught on the old code, hold on the new)
