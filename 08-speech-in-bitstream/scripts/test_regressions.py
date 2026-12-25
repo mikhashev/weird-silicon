@@ -40,6 +40,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      commits (an own commit with a machine place is still refused: prepush_scans_outgoing)
   check_allows_std_devices  a shell line redirecting to the null device or a std stream is no finding; a device
                      of one machine still is (Zcode team chat 269)
+  hash_same_on_crlf_clone  on a clone with core.autocrlf=true settings.json has the sha256 of its committed bytes,
+                     the one the dated notes record (Zcode team chat 286)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -72,6 +74,7 @@ OLD_CUBLAS = "7d7e18c"       # before the cuBLAS workspace was set for determini
 OLD_GITDIR = "edd118e"       # before the checks stopped inheriting GIT_DIR from a hook (the pre-push run made the repo bare)
 OLD_UPSTREAM = "c8f3a6a"     # before pre-push skipped commits already on a remote (the upstream merge was refused)
 OLD_DEVNULL = "4b04756"      # before the standard devices (null, std streams) stopped counting as machine places
+OLD_EOL = "23c0a08"          # before .gitattributes kept this folder's text files LF on every checkout
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -685,6 +688,22 @@ false_hit = any(o.startswith("results/run_dev.sh:") for o in out)
 caught = any(o.startswith("scripts/kws_dev.py:") for o in out)
 verdict(caught and not false_hit, f"standard devices {'flagged' if false_hit else 'pass'}; "
                                   f"a machine's own device {'caught' if caught else 'missed'}")
+'''),
+    "hash_same_on_crlf_clone": (OLD_EOL, PRELUDE + r'''
+import hashlib, subprocess as sp
+exp = scripts_dir.parent
+root = exp.parent
+clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+g = lambda *a, cwd=root: sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=true",
+                                 *a], cwd=cwd, capture_output=True, check=True, env=clean)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "chore: base")
+clone = pathlib.Path(tempfile.mkdtemp()) / "c"
+g("clone", "-q", "-c", "core.autocrlf=true", str(root), str(clone))     # a Windows clone with git's default
+rel = f"{exp.name}/settings.json"
+blob = hashlib.sha256(g("cat-file", "blob", f"HEAD:{rel}").stdout).hexdigest()
+disk = hashlib.sha256((clone / rel).read_bytes()).hexdigest()
+verdict(blob == disk, "settings.json on the clone has the committed hash" if blob == disk
+        else f"settings.json on the clone hashes {disk[:8]}, committed {blob[:8]}")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

@@ -100,3 +100,18 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 | v1 | 13,400 | 61.38 % (3,000) | 64.00 % (6,000, QAT, the last step) | 3.07 % |
 
 By the rule **v0 is chosen**; the next step is two more seeds of v0 (seeds 1 and 2) with the same recipe, on Mike's word. One seed per graph: the 2.7-point gap is not a measured difference between the graphs, only the choice the rule asked for. v1 was still improving at its last step. The linear judge (B) reads 56.24 % on the same validation set; the comparison with it is made on the test only (section 7). Results in `results/kws/train/` (the result and log of each run, sha256 of each kept checkpoint), the console output in `results/kws/logs/run_train_v0_v1_seed0.out`. The test stays closed.
+
+**7. 2026-12-25, step 2: seeds 1 and 2 of v0, and the validation rehearsal (Mike team chat 276, 281; reviews Anti 285, Zcode 286).** Run with `results/kws/run_train.sh v0 1 v0 2`, the card emptied and its lease free before it, `--deterministic`, `settings.json` unchanged (sha256 `6f26edc0…` as in dated note 6), about 59.5 minutes a run, no interruption, no resume. Exact validation accuracy (4,200 clips, 12 × 350, ties wrong):
+
+| seed | best float (step) | best exact, the checkpoint kept (step) | without the 0..255 limits at that checkpoint |
+|---|---|---|---|
+| 0 (dated note 6) | 63.69 % (3,000) | **66.71 %** (5,500) | 8.64 % |
+| 1 | 61.24 % (3,000) | **66.48 %** (5,500) | 9.71 % |
+| 2 | 53.83 % (3,000) | **58.69 %** (6,000, the last step, still rising) | 9.43 % |
+
+- Seed 2 is weaker from the float phase on. The spread across seeds is a measured property of the recipe; all three seeds go to the test as section 7 says, and none is replaced or rerun: choosing seeds on validation would fit the test's inputs to the validation part.
+- Ties: none at any kept checkpoint. During training one clip in 4,200 tied at seed 1 step 4,000 and at seed 2 steps 1,500 and 3,000 (Zcode 286).
+- All three kept checkpoints decode bit-exactly in the FFmpeg software decoder (Anti 285: 5 clips × 33 frames each for seeds 1 and 2; Zcode 286: 256 clips of seed 1, about 17 s).
+- **Rehearsal of `kws_eval.py` on the validation part, not a result** (Mike 272, 276; the checkpoints were chosen on this part): seed 0 three times, 28 CPU threads, 281 s, mean d +0.1142 over 245 speakers, the network and (B) as in dated note 6 (`results/kws/rehearsal/`). With the three real seeds, run by Anti and Zcode independently: mean d +0.0772, better for 156 speakers, worse for 67, equal for 22. Seed 2 alone gives +0.017. The margin over the +0.05 bar on validation is small and the test has other speakers, so the test may land below it.
+- **Checking a hash of a committed file:** hash the committed bytes, `git cat-file blob HEAD:<path> | sha256sum`; a Windows clone with git's default end-of-line conversion holds the same file with CRLF and gives another hash (Zcode 286). This folder's `.gitattributes` keeps its text files LF on every checkout.
+- The test stays closed. Before it is read: the fixes to `kws_eval.py` of Zcode 286 (three different seeds of one graph, no overwritten output, the counts checked against the manifest, the hashes of every input in the result), one script for the last step (`results/kws/run_eval.sh`), their review, one rehearsal with it, the outside review, and Mike's word.
