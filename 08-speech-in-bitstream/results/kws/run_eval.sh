@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Stage 3, the last step as one command (Zcode team chat 286): the validation rehearsal, or the one reading of the test.
+# Usage, from the experiment folder, PY = the project's Python:
+#   PY=<python> bash results/kws/run_eval.sh val GRAPH SEED SEED SEED              the rehearsal, not a result
+#   PY=<python> bash results/kws/run_eval.sh test --open-test GRAPH SEED SEED SEED  the test, read once
+# val:  kws_eval.py --part val on the CPU; result in results/kws/rehearsal/.
+# test: the features of the test part and of the full testing list (kws_features.py), every one of their clips
+#       through FFmpeg's software decoder bit-exact against the simulator for each seed (section 6; the seeds run
+#       side by side, each with its share of the CPU threads), then kws_eval.py on the CPU (sections 7 and 8).
+#       Results in results/kws/test/; refused when that folder exists, so the test cannot be read twice by this
+#       script. The NVDEC and Chrome samples of section 6 are separate steps.
+# Everything runs on the CPU (cpu_threads from local.json), so a model held on the card by DPC does not matter.
+# pipefail: a failing step fails its pipeline, and the `|| ...` after it says which step.
+# Console output passes through conf.py scrub; result files are scrubbed in place before they are committed.
+set -euo pipefail
+: "${PY:?set PY}"
+export CUDA_VISIBLE_DEVICES=-1
+usage() { sed -n '3,5p' "$0" >&2; exit 2; }
+[ "$#" -ge 1 ] || usage
+mode="$1"; shift
+if [ "$mode" = test ]; then
+  [ "${1:-}" = --open-test ] || { echo "refused: the test is read once; pass --open-test after 'test'" >&2; exit 2; }
+  shift
+elif [ "$mode" != val ]; then
+  usage
+fi
+[ "$#" -eq 4 ] || usage
+graph="$1"; shift
+K="$("$PY" scripts/conf.py get build_dir)/kws"
+THREADS="$("$PY" scripts/conf.py get cpu_threads)"
+runs=()
+for s in "$@"; do runs+=("$K/train/${graph}_seed${s}/best.pt"); done
+for r in "${runs[@]}"; do [ -f "$r" ] || { echo "missing: $r" >&2; exit 2; }; done
+tag="${graph}_seeds$(printf '%s' "$@")"
+mkdir -p results/kws/logs
+t0=$(date +%s)
+
+if [ "$mode" = val ]; then
+  mkdir -p results/kws/rehearsal
+  out="results/kws/rehearsal/val_${tag}.json"
+  "$PY" scripts/kws_eval.py --part val --device cpu --threads "$THREADS" --feats "$K/feats" --runs "${runs[@]}" \
+    --judge "$K/judge" --out "$out" 2>&1 | "$PY" scripts/conf.py scrub | tee "results/kws/rehearsal/val_${tag}.out" \
+    || { echo "FAILED: kws_eval.py"; exit 1; }
+  "$PY" scripts/conf.py scrub-file "$out"
+  echo "REHEARSAL_DONE in $(( $(date +%s) - t0 )) s" | tee -a "results/kws/rehearsal/val_${tag}.out"
+  exit 0
+fi
+
+T=results/kws/test
+[ ! -e "$T" ] || { echo "refused: $T exists; the test has been read" >&2; exit 2; }
+mkdir -p "$T"
+ROOT="$("$PY" scripts/conf.py get data_root)"
+for part in test test_full; do
+  "$PY" scripts/kws_features.py --root "$ROOT" --manifest results/kws/manifest.json --part "$part" --out "$K/feats" \
+    --open-test 2>&1 | "$PY" scripts/conf.py scrub | tee "$T/features_$part.out" \
+    || { echo "FAILED: features $part"; exit 1; }
+  cp "$K/feats/${part}_meta.json" "$T/"
+done
+
+# section 6: the seeds side by side, each with an equal share of the threads; one decoder thread each (sw)
+per=$(( THREADS / $# )); [ "$per" -ge 1 ] || per=1
+pids=()
+for i in "${!runs[@]}"; do
+  s="${@:i+1:1}"
+  ( for part in test test_full; do
+      OMP_NUM_THREADS="$per" "$PY" scripts/kws_exact.py --ckpt "${runs[$i]}" --feats "$K/feats" --part "$part" \
+        --decoder sw --out "$T/exact_seed${s}_${part}.json" --open-test 2>&1 | "$PY" scripts/conf.py scrub \
+        > "$T/exact_seed${s}_${part}.out" || exit 1
+    done ) &
+  pids+=("$!")
+done
+fail=0
+for p in "${pids[@]}"; do wait "$p" || fail=1; done
+tail -n 1 "$T"/exact_seed*.out
+[ "$fail" -eq 0 ] || { echo "FAILED: a clip is not bit-exact or a decoder run broke (see $T/exact_*.out)"; exit 1; }
+echo "section 6 done in $(( $(date +%s) - t0 )) s"
+
+"$PY" scripts/kws_eval.py --part test --open-test --device cpu --threads "$THREADS" --feats "$K/feats" \
+  --runs "${runs[@]}" --judge "$K/judge" --out "$T/result.json" 2>&1 | "$PY" scripts/conf.py scrub | tee "$T/result.out" \
+  || { echo "FAILED: kws_eval.py"; exit 1; }
+"$PY" scripts/conf.py scrub-file "$T/result.json" "$T"/exact_*.json "$T"/*_meta.json
+echo "TEST_READ in $(( $(date +%s) - t0 )) s" | tee -a "$T/result.out"
