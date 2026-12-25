@@ -38,6 +38,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      run had reinitialised the real repository as bare)
   prepush_skips_upstream_commits  a push of a merge of upstream is not refused for upstream's own published
                      commits (an own commit with a machine place is still refused: prepush_scans_outgoing)
+  check_allows_std_devices  a shell line redirecting to the null device or a std stream is no finding; a device
+                     of one machine still is (Zcode team chat 269)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -69,6 +71,7 @@ OLD_REVIEW4 = "cb9037a"     # before the fixes of the reviews in team chat 220-2
 OLD_CUBLAS = "7d7e18c"       # before the cuBLAS workspace was set for deterministic CUDA (the speed check stopped)
 OLD_GITDIR = "edd118e"       # before the checks stopped inheriting GIT_DIR from a hook (the pre-push run made the repo bare)
 OLD_UPSTREAM = "c8f3a6a"     # before pre-push skipped commits already on a remote (the upstream merge was refused)
+OLD_DEVNULL = "4b04756"      # before the standard devices (null, std streams) stopped counting as machine places
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -660,6 +663,28 @@ if base.returncode != 0:
     print("the base push was refused: " + base.stderr.strip()[-200:]); sys.exit(1)
 verdict(merged.returncode == 0, "the merge of a published upstream commit was pushed" if merged.returncode == 0
         else "refused for upstream's commit: " + merged.stderr.strip()[-160:])
+'''),
+    "check_allows_std_devices": (OLD_DEVNULL, PRELUDE + r'''
+import importlib, subprocess as sp
+exp = scripts_dir.parent
+root = scripts_dir.parent.parent
+sp.run(["git", "init", "-q", str(root)], check=True)
+for m in [m for m in sys.modules if m == "conf"]:
+    del sys.modules[m]
+tree_conf = importlib.import_module("conf")
+sl = "/"
+(exp / "results" / "run_dev.sh").write_text("command -v x >" + sl + "dev" + sl + "null 2>&1 && x 2>" + sl + "dev" + sl + "stderr\n")
+(scripts_dir / "kws_dev.py").write_text('p = "' + sl + "dev" + sl + 'nvidia0"\n')     # a real device of one machine
+sp.run(["git", "-C", str(root), "add", "-A"], check=True)
+import contextlib, io as _io
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    tree_conf.check(exp)
+out = buf.getvalue().splitlines()
+false_hit = any(o.startswith("results/run_dev.sh:") for o in out)
+caught = any(o.startswith("scripts/kws_dev.py:") for o in out)
+verdict(caught and not false_hit, f"standard devices {'flagged' if false_hit else 'pass'}; "
+                                  f"a machine's own device {'caught' if caught else 'missed'}")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

@@ -84,7 +84,8 @@ PLACE = re.compile(
     r"|\$\{?HOME\b|\$env:\w+"
     r"|%(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR)%"
     r"|(?:environ|getenv)\W+(?:get\W+)?(?:HOME|USERPROFILE|LOCALAPPDATA|APPDATA|HOMEPATH|HOMEDRIVE|TEMP|TMP|PROGRAMFILES|PROGRAMDATA|CONDA_PREFIX|VIRTUAL_ENV|SYSTEMROOT|WINDIR|XDG_\w+)\b"
-    r"|(?<![\w.:/}$)])/(?:etc|usr|var|tmp|dev)/[\w.-]+"
+    r"|(?<![\w.:/}$)])/(?:(?:etc|usr|var|tmp)/|dev/(?!(?:null|zero|stdin|stdout|stderr|tty|u?random)\b))[\w.-]+"
+    # the standard devices (null, zero, std streams, tty, random) are the same on every machine: no machine place
     r"|(?<![\w/])~/[\w.]|\.dpc\b")
 
 CODE_SUFFIXES = {".py", ".sh", ".html", ".js", ".json", ".ps1", ".bat"}
