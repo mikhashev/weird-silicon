@@ -42,6 +42,10 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      of one machine still is (Zcode team chat 269)
   hash_same_on_crlf_clone  on a clone with core.autocrlf=true settings.json has the sha256 of its committed bytes,
                      the one the dated notes record (Zcode team chat 286)
+  eval_refuses_repeated_seed  kws_eval.py refuses three runs that are not three different seeds of one graph
+  eval_keeps_existing_out  kws_eval.py does not overwrite an existing result file
+  eval_checks_arrays   kws_eval.py refuses arrays whose classes differ from the committed manifest's
+  eval_records_inputs  kws_eval.py writes the sha256 of every input, the seeds and the code state into its result
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -75,6 +79,7 @@ OLD_GITDIR = "edd118e"       # before the checks stopped inheriting GIT_DIR from
 OLD_UPSTREAM = "c8f3a6a"     # before pre-push skipped commits already on a remote (the upstream merge was refused)
 OLD_DEVNULL = "4b04756"      # before the standard devices (null, std streams) stopped counting as machine places
 OLD_EOL = "23c0a08"          # before .gitattributes kept this folder's text files LF on every checkout
+OLD_EVAL = "983fa5e"         # kws_eval.py before the guards of Zcode team chat 286
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -114,6 +119,54 @@ T.Store = lambda path: None
 T.train_pool = lambda sp, nz, n, seed, target: (rng.integers(0, 256, (2, T.TILE, T.TILE)).astype(np.uint8),
                                                  rng.integers(0, 256, (2, T.BINS, T.BLOCK)).astype(np.uint8))
 T.val_blocks = lambda man, sp, nz, stride: ([], rng.integers(0, 256, (2, T.TILE, T.TILE)).astype(np.uint8))
+'''
+
+EVAL_FAKES = r'''
+import hashlib, kws_graph, kws_carrier as kc, conf as tree_conf
+exp = scripts_dir.parent
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+speech = [c for c in range(len(tree_conf.CLASSES)) if c != tree_conf.SILENCE]
+entries = [{"path": f"w{i}.wav", "sha256": "-", "class": c, "speaker": f"s{i % 3}"}
+           for i, c in enumerate(speech * 2)]
+silence = [{"path": "n.wav", "sha256": "-", "start": 0, "class": tree_conf.SILENCE, "speaker": ""} for _ in range(2)]
+raw = json.dumps({"parts": {"val": {"entries": entries, "silence": silence}}}).encode()
+(exp / "results" / "kws").mkdir(parents=True, exist_ok=True)
+(exp / "results" / "kws" / "manifest.json").write_bytes(raw)          # the default the new code reads
+items = entries + silence
+F = tree_conf.S["features"]
+x = rng.integers(0, 256, (len(items), F["n_mel"], F["n_frames"])).astype(np.uint8)
+y = np.array([e["class"] for e in items], dtype=np.int64)
+spk = np.array([e["speaker"] for e in items], dtype=np.str_)
+feats = work / "feats"; feats.mkdir()
+def save_arrays(y=y):
+    np.save(feats / "val_x.npy", x); np.save(feats / "val_y.npy", y); np.save(feats / "val_spk.npy", spk)
+    (feats / "val_meta.json").write_text(json.dumps({"manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                                                     "x_sha256": hashlib.sha256(x.tobytes()).hexdigest()}))
+save_arrays()
+graph = sorted(kws_graph.GRAPHS)[0]
+runs = []
+for s in range(3):
+    m = kc.Carrier(kws_graph.GRAPHS[graph](seed=s))
+    d = work / f"seed{s}"; d.mkdir()
+    torch.save({"state": m.state_dict(), "graph": graph, "seed": s, "step": 0,
+                "tables": {k: torch.from_numpy(v).to(torch.int32) for k, v in m.int_tables().items()}}, d / "best.pt")
+    runs.append(str(d / "best.pt"))
+jd = work / "judge"; jd.mkdir()
+np.save(jd / "judge_b_W.npy", rng.normal(size=(len(tree_conf.CLASSES), x[0].size)))
+np.save(jd / "judge_b_b.npy", np.zeros(len(tree_conf.CLASSES)))
+(jd / "judge_b.json").write_text(json.dumps({"chosen_lambda": 0.5, "val_acc_chosen": 0.5}))
+out = work / "result.json"
+def run_eval(run_list):
+    """kws_eval.py's main on the rehearsal part; returns the SystemExit code (None when it finished)"""
+    import kws_eval as E
+    sys.argv = ["kws_eval.py", "--part", "val", "--device", "cpu", "--threads", "4", "--feats", str(feats),
+                "--runs", *run_list, "--judge", str(jd), "--out", str(out)]
+    try:
+        E.main()
+    except SystemExit as e:
+        return e.code
+    return None
 '''
 
 CHECKS = {
@@ -704,6 +757,42 @@ blob = hashlib.sha256(g("cat-file", "blob", f"HEAD:{rel}").stdout).hexdigest()
 disk = hashlib.sha256((clone / rel).read_bytes()).hexdigest()
 verdict(blob == disk, "settings.json on the clone has the committed hash" if blob == disk
         else f"settings.json on the clone hashes {disk[:8]}, committed {blob[:8]}")
+'''),
+    "eval_refuses_repeated_seed": (OLD_EVAL, PRELUDE + EVAL_FAKES + r'''
+code = run_eval([runs[0]] * 3)
+why = "seeds" in str(code)                               # refused for this reason, not for another one
+verdict(why and not out.exists(), "seed 0 three times refused, nothing written" if why and not out.exists()
+        else f"seed 0 three times: written {out.exists()}, exit {code!r}")
+'''),
+    "eval_keeps_existing_out": (OLD_EVAL, PRELUDE + EVAL_FAKES + r'''
+out.write_text("the first reading\n")
+code = run_eval(runs)
+kept = out.read_text() == "the first reading\n"
+verdict(kept and "exists" in str(code), "the existing result was kept" if kept else "the existing result was overwritten")
+'''),
+    "eval_checks_arrays": (OLD_EVAL, PRELUDE + EVAL_FAKES + r'''
+y2 = y.copy(); y2[[0, 1]] = y2[[1, 0]]                  # two clips' classes swapped: not the manifest's arrays
+save_arrays(y2)
+code = run_eval(runs)
+why = "classes differ" in str(code)
+verdict(why and not out.exists(), "arrays that differ from the manifest refused" if why and not out.exists()
+        else f"arrays that differ from the manifest: written {out.exists()}, exit {code!r}")
+'''),
+    "eval_records_inputs": (OLD_EVAL, PRELUDE + EVAL_FAKES + r'''
+code = run_eval(runs)
+if code not in (None, 0):
+    print(f"the run itself failed: {code}"); sys.exit(1)
+inp = json.loads(out.read_text()).get("inputs") or {}
+sha = lambda f: hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest()
+want = [{"sha256": sha(r), "seed": s} for s, r in enumerate(runs)]
+got = [{"sha256": r.get("sha256"), "seed": r.get("seed")} for r in inp.get("runs", [])]
+ok = (got == want and inp.get("settings_json_sha256") == sha(exp / "settings.json")
+      and inp.get("manifest_sha256") == hashlib.sha256(raw).hexdigest()
+      and inp.get("judge_B", {}).get("judge_b_W.npy") == sha(jd / "judge_b_W.npy")
+      and inp.get("arrays", {}).get("val", {}).get("x_sha256") == hashlib.sha256(x.tobytes()).hexdigest()
+      and "code" in inp and inp.get("device") == "cpu")
+verdict(ok, "every input's sha256, the seeds, the device and the code state recorded" if ok
+        else f"inputs recorded: {sorted(inp) or 'none'}")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

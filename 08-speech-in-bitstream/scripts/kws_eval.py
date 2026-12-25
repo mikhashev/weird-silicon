@@ -21,14 +21,24 @@ waste the one reading of the test. Its output is labelled "rehearsal, not a resu
 separate full list, so it stands in for the full list too. On the CPU the thread count is a property of the machine,
 so it comes from local.json ("cpu_threads"; here 28 of 32, the rest left to a training run on the card, Mike 274).
 
+Guards before anything is computed (Zcode team chat 286): an existing --out is refused and the result is written
+with exclusive creation, so "read once" is held by the script and not by a flag; the three runs must be three
+different seeds of one graph; every array read is checked against the committed manifest (its sha256 recorded in
+the arrays' meta file, the arrays' own sha256, and the class and speaker of every clip, in order). The result
+records the sha256 of every input (the three best.pt, (B)'s files, the arrays, the manifest, settings.json), the
+device, the thread count and the commit of the code.
+
 Usage: python scripts/kws_eval.py --feats DIR --runs R0/best.pt R1/best.pt R2/best.pt --judge DIR --out FILE --open-test
        python scripts/kws_eval.py --part val --device cpu --feats DIR --runs ... --judge DIR --out FILE   (rehearsal)
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import pathlib
+import subprocess
 import sys
 
 import numpy as np
@@ -48,20 +58,64 @@ PERM_SEED = _T["perm_seed"]
 SUCCESS_D, ALPHA = _T["success_d"], _T["alpha"]
 
 
-def net_scores(ck_path, x_u8, dev, batch=128):
-    ck = torch.load(ck_path, map_location=dev)
+def sha256_file(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def code_state():
+    """the commit of this code and whether the experiment folder differs from it (None outside a git checkout)"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        run = lambda *a: subprocess.run(["git", *a], cwd=conf.EXP, capture_output=True, text=True, env=env, check=True)
+        head = run("rev-parse", "HEAD").stdout.strip()
+        dirty = bool(run("status", "--porcelain", "--", ".").stdout.strip())
+        return {"commit": head, "experiment_folder_differs_from_commit": dirty}
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "experiment_folder_differs_from_commit": None}
+
+
+def load_part(fd, name, man, man_sha):
+    """the arrays of one part, refused unless they are the ones the committed manifest lists, clip by clip"""
+    x, y = np.load(fd / f"{name}_x.npy"), np.load(fd / f"{name}_y.npy")
+    spk = np.load(fd / f"{name}_spk.npy", allow_pickle=False)
+    meta = json.loads((fd / f"{name}_meta.json").read_text(encoding="utf-8"))
+    entries = man["parts"][name]["entries"] + man["parts"][name].get("silence", [])
+    x_sha = hashlib.sha256(np.ascontiguousarray(x).tobytes()).hexdigest()
+    bad = []
+    if meta.get("manifest_sha256") != man_sha:
+        bad.append("the arrays were built from another manifest")
+    if meta.get("x_sha256") != x_sha:
+        bad.append("x differs from the one its meta file records")
+    if len(x) != len(entries) or len(y) != len(entries) or len(spk) != len(entries):
+        bad.append(f"{len(x)} clips, the manifest lists {len(entries)}")
+    else:
+        if not np.array_equal(y, np.array([e["class"] for e in entries], dtype=y.dtype)):
+            bad.append("the classes differ from the manifest's")
+        if [str(s) for s in spk] != [e["speaker"] for e in entries]:
+            bad.append("the speakers differ from the manifest's")
+    if bad:
+        raise SystemExit(f"refused: {name} arrays: " + "; ".join(bad) + "; nothing was computed")
+    return x, y, spk, {"x_sha256": x_sha, "clips": len(entries),
+                       "speakers": len({e["speaker"] for e in entries if e["speaker"]})}
+
+
+def net_scores(ck, x_u8, dev, batch=128):
     g = kws_graph.GRAPHS[ck["graph"]](seed=ck["seed"])
     model = kc.Carrier(g).to(dev)
     model.load_state_dict(ck["state"])
     model.eval()
     for k, v in model.int_tables().items():      # the tables evaluated are the ones the run saved
-        assert np.array_equal(v, ck["tables"][k].cpu().numpy()), f"{ck_path}: table {k} differs from the checkpoint"
+        assert np.array_equal(v, ck["tables"][k].cpu().numpy()), f"seed {ck['seed']}: table {k} differs from the checkpoint"
     out = []
     with torch.no_grad():
         for i in range(0, len(x_u8), batch):
             xb = torch.from_numpy(x_u8[i:i + batch]).to(dev)
             out.append(model(kc.input_canvas(g, xb), mode="exact").cpu())
-    return torch.cat(out).numpy(), kc.parameter_count(g), ck
+    return torch.cat(out).numpy(), kc.parameter_count(g)
 
 
 def answers(scores):
@@ -107,6 +161,8 @@ def main():
     ap.add_argument("--part", default="test", choices=["test", "val"], help="val: the rehearsal, not a result")
     ap.add_argument("--runs", nargs=3, required=True, help="the three seeds' best.pt")
     ap.add_argument("--judge", required=True, help="directory with judge_b_W.npy, judge_b_b.npy, judge_b.json")
+    ap.add_argument("--manifest", default=str(conf.results_dir("kws", "manifest.json")),
+                    help="the committed manifest the arrays were built from")
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     ap.add_argument("--open-test", action="store_true")
@@ -117,6 +173,13 @@ def main():
         raise SystemExit("refused: --open-test with --part val; the rehearsal never reads the test part")
     if not rehearsal and not a.open_test:
         raise SystemExit("refused: this reads the test part, once, in the final step; pass --open-test")
+    if pathlib.Path(a.out).exists():
+        raise SystemExit(f"refused: {a.out} exists; the reading is written once and never overwritten")
+    cks = [torch.load(r, map_location="cpu") for r in a.runs]
+    graphs, seeds = {ck["graph"] for ck in cks}, [ck["seed"] for ck in cks]
+    if len(graphs) != 1 or len(set(seeds)) != len(seeds):
+        raise SystemExit(f"refused: the runs must be different seeds of one graph (graphs {sorted(graphs)}, "
+                         f"seeds {seeds}); nothing was computed")
     if a.device == "cpu":
         torch.set_num_threads(a.threads or int(conf.local("cpu_threads")))
     if a.device == "cuda":
@@ -127,9 +190,10 @@ def main():
     dev = torch.device(a.device)
     fd = pathlib.Path(a.feats)
     part, full = (a.part, a.part) if rehearsal else ("test", "test_full")
-    x, y = np.load(fd / f"{part}_x.npy"), np.load(fd / f"{part}_y.npy")
-    spk = np.load(fd / f"{part}_spk.npy", allow_pickle=False)
-    xf, yf = np.load(fd / f"{full}_x.npy"), np.load(fd / f"{full}_y.npy")
+    man_raw = pathlib.Path(a.manifest).read_bytes()
+    man, man_sha = json.loads(man_raw), hashlib.sha256(man_raw).hexdigest()
+    x, y, spk, part_info = load_part(fd, part, man, man_sha)
+    xf, yf, _, full_info = load_part(fd, full, man, man_sha)
 
     jd = pathlib.Path(a.judge)
     W, b = np.load(jd / "judge_b_W.npy"), np.load(jd / "judge_b_b.npy")
@@ -145,14 +209,15 @@ def main():
     pbf, _ = answers(sbf)
 
     runs = []
-    for r in a.runs:
-        s, params, ck = net_scores(r, x, dev)
-        sf, _, _ = net_scores(r, xf, dev)
+    for r, ck in zip(a.runs, cks):
+        s, params = net_scores(ck, x, dev)
+        sf, _ = net_scores(ck, xf, dev)
         p, t = answers(s)
         pf, tf = answers(sf)
         res_path = pathlib.Path(r).parent / "result.json"
         noclip = json.loads(res_path.read_text(encoding="utf-8")).get("val_noclip_at_best") if res_path.exists() else None
-        runs.append({"path": r, "pred": p, "tie": t, "right": (p == y) & ~t, "params": params,
+        runs.append({"path": r, "sha256": sha256_file(r), "graph": ck["graph"], "seed": ck["seed"],
+                     "step": ck.get("step"), "pred": p, "tie": t, "right": (p == y) & ~t, "params": params,
                      "full_right": (pf == yf) & ~tf, "full_tie": tf, "full_pred": pf, "noclip_val": noclip})
 
     speech = y != SILENCE
@@ -193,8 +258,19 @@ def main():
         "labels": {"silence": "the test silence clips come from 39.9 s of noise, about 40 independent samples",
                    "ties": "a tie at the top is a wrong answer for the network; Worse is read with the tie share"},
         "classes": CLASSES,
+        "inputs": {
+            "runs": [{"run": r["path"], "sha256": r["sha256"], "graph": r["graph"], "seed": r["seed"],
+                      "step": r["step"]} for r in runs],
+            "judge_B": {f.name: sha256_file(f) for f in (jd / "judge_b_W.npy", jd / "judge_b_b.npy", jd / "judge_b.json")},
+            "arrays": {part: part_info, **({} if full == part else {full: full_info})},
+            "manifest_sha256": man_sha,
+            "settings_json_sha256": sha256_file(conf.EXP / "settings.json"),
+            "code": code_state(),
+            "device": a.device, "threads": torch.get_num_threads(), "torch": torch.__version__,
+        },
     }
-    pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
+    with open(a.out, "x", encoding="utf-8") as f:     # exclusive creation: never over an existing reading
+        f.write(json.dumps(res, indent=1) + "\n")
     pr = res["primary"]
     if rehearsal:
         print("REHEARSAL on the validation part, not a result")
