@@ -16,7 +16,13 @@ Reported beside it, not tested: balanced 12-class accuracy (with "silence": ~40 
 a "tie" column, tie share and the accuracy with ties broken by class order, (B)'s ridge weight and validation
 accuracy, parameter count, and each run's validation accuracy without the 0..255 limits.
 
+Rehearsal (Zcode team chat 243, Mike 272): --part val runs the same code on the validation part, so a bug cannot
+waste the one reading of the test. Its output is labelled "rehearsal, not a result"; the validation part has no
+separate full list, so it stands in for the full list too. On the CPU the thread count is a property of the machine,
+so it comes from local.json ("cpu_threads"; here 28 of 32, the rest left to a training run on the card, Mike 274).
+
 Usage: python scripts/kws_eval.py --feats DIR --runs R0/best.pt R1/best.pt R2/best.pt --judge DIR --out FILE --open-test
+       python scripts/kws_eval.py --part val --device cpu --feats DIR --runs ... --judge DIR --out FILE   (rehearsal)
 """
 from __future__ import annotations
 
@@ -96,15 +102,23 @@ def outcome(mean_d, p_better, p_worse):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--feats", required=True, help="test_* and test_full_* arrays from kws_features.py")
+    ap.add_argument("--feats", required=True, help="test_* and test_full_* arrays from kws_features.py (val_* for "
+                                                    "the rehearsal)")
+    ap.add_argument("--part", default="test", choices=["test", "val"], help="val: the rehearsal, not a result")
     ap.add_argument("--runs", nargs=3, required=True, help="the three seeds' best.pt")
     ap.add_argument("--judge", required=True, help="directory with judge_b_W.npy, judge_b_b.npy, judge_b.json")
     ap.add_argument("--out", required=True)
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     ap.add_argument("--open-test", action="store_true")
+    ap.add_argument("--threads", type=int, help="CPU threads with --device cpu (default: local.json cpu_threads)")
     a = ap.parse_args()
-    if not a.open_test:
+    rehearsal = a.part == "val"
+    if rehearsal and a.open_test:
+        raise SystemExit("refused: --open-test with --part val; the rehearsal never reads the test part")
+    if not rehearsal and not a.open_test:
         raise SystemExit("refused: this reads the test part, once, in the final step; pass --open-test")
+    if a.device == "cpu":
+        torch.set_num_threads(a.threads or int(conf.local("cpu_threads")))
     if a.device == "cuda":
         holder = conf.card_holder()
         if holder:
@@ -112,9 +126,10 @@ def main():
         torch.cuda.set_per_process_memory_fraction(conf.S["train"]["gpu_frac"], 0)
     dev = torch.device(a.device)
     fd = pathlib.Path(a.feats)
-    x, y = np.load(fd / "test_x.npy"), np.load(fd / "test_y.npy")
-    spk = np.load(fd / "test_spk.npy", allow_pickle=False)
-    xf, yf = np.load(fd / "test_full_x.npy"), np.load(fd / "test_full_y.npy")
+    part, full = (a.part, a.part) if rehearsal else ("test", "test_full")
+    x, y = np.load(fd / f"{part}_x.npy"), np.load(fd / f"{part}_y.npy")
+    spk = np.load(fd / f"{part}_spk.npy", allow_pickle=False)
+    xf, yf = np.load(fd / f"{full}_x.npy"), np.load(fd / f"{full}_y.npy")
 
     jd = pathlib.Path(a.judge)
     W, b = np.load(jd / "judge_b_W.npy"), np.load(jd / "judge_b_b.npy")
@@ -151,6 +166,9 @@ def main():
     mean_d, p_better, p_worse = sign_flip(d)
 
     res = {
+        "part": part,
+        "rehearsal": ("validation part: a rehearsal of the code, not a result (the checkpoints were chosen on it; "
+                      "the full list is the same part)") if rehearsal else None,
         "primary": {"speakers": len(speakers), "clips": int(speech.sum()), "mean_d": mean_d,
                     "p_better": p_better, "p_worse": p_worse, "n_perm": N_PERM, "perm_seed": PERM_SEED,
                     "outcome": outcome(mean_d, p_better, p_worse)},
@@ -178,6 +196,8 @@ def main():
     }
     pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     pr = res["primary"]
+    if rehearsal:
+        print("REHEARSAL on the validation part, not a result")
     print(f"speakers {pr['speakers']}, mean d {mean_d:+.4f}, p_better {p_better:.5f}, p_worse {p_worse:.5f} "
           f"-> {pr['outcome']}")
     for r in res["network"]:
