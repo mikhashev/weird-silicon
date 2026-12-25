@@ -17,14 +17,17 @@ ZERO = "0" * 40
 
 
 def outgoing_commits(stdin_text):
-    """the commits a push sends: for each "<local ref> <local sha> <remote ref> <remote sha>" line of stdin."""
+    """the commits a push sends that no remote has yet: for each "<local ref> <local sha> <remote ref> <remote sha>"
+    line of stdin, minus every commit reachable from a remote-tracking ref (upstream's, already published)."""
     shas = []
     for line in stdin_text.splitlines():
         parts = line.split()
         if len(parts) != 4 or parts[1] == ZERO:
             continue                                   # a deletion sends nothing
         local_sha, remote_sha = parts[1], parts[3]
-        rng = [local_sha, "--not", "--remotes"] if remote_sha == ZERO else [f"{remote_sha}..{local_sha}"]
+        # commits already on a remote-tracking ref are not ours to check: a merge of upstream would otherwise send
+        # every upstream commit through our rules (an upstream shell script's null-device redirect refused the push)
+        rng = ([local_sha] if remote_sha == ZERO else [f"{remote_sha}..{local_sha}"]) + ["--not", "--remotes"]
         r = subprocess.run(["git", "-C", str(conf.REPO), "rev-list", *rng], capture_output=True, text=True, check=True)
         shas += r.stdout.split()
     return list(dict.fromkeys(shas))

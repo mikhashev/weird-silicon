@@ -36,6 +36,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      --deterministic runs on CUDA (the first speed check stopped without it)
   harness_ignores_git_dir  run under a hook's GIT_DIR, the harness's checks leave that repository alone (a pre-push
                      run had reinitialised the real repository as bare)
+  prepush_skips_upstream_commits  a push of a merge of upstream is not refused for upstream's own published
+                     commits (an own commit with a machine place is still refused: prepush_scans_outgoing)
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -66,6 +68,7 @@ OLD_TEXT = "3a68d4f"        # before recorded text (logs, results) was checked f
 OLD_REVIEW4 = "cb9037a"     # before the fixes of the reviews in team chat 220-221 and Mike 222
 OLD_CUBLAS = "7d7e18c"       # before the cuBLAS workspace was set for deterministic CUDA (the speed check stopped)
 OLD_GITDIR = "edd118e"       # before the checks stopped inheriting GIT_DIR from a hook (the pre-push run made the repo bare)
+OLD_UPSTREAM = "c8f3a6a"     # before pre-push skipped commits already on a remote (the upstream merge was refused)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -627,6 +630,36 @@ after = (victim / ".git" / "config").read_text()
 changed = sorted(set(after.splitlines()) ^ set(before.splitlines()))
 verdict(not changed, "the repository named by GIT_DIR is untouched" if not changed
         else "the repository named by GIT_DIR was rewritten: " + "; ".join(l.strip() for l in changed))
+'''),
+    "prepush_skips_upstream_commits": (OLD_UPSTREAM, PRELUDE + r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+repo, fork, upstream = (pathlib.Path(tempfile.mkdtemp()) for _ in range(3))
+shutil.copytree(exp, repo / exp.name)
+shutil.copytree(codec, repo / codec.name)
+for f in ("test_kws_data.py", "test_kws_carrier.py", "test_regressions.py"):
+    (repo / exp.name / "scripts" / f).write_text("print('ok')\n")      # the pre-push tests, made trivial here
+(repo / exp.name / "local.json").write_text(json.dumps({"python": sys.executable}))
+g = lambda *a: sp.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      capture_output=True, text=True)
+for r in (fork, upstream):
+    sp.run(["git", "init", "-q", "--bare", str(r)], check=True)
+g("init", "-q", "-b", "main"); g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "chore: base")
+g("remote", "add", "origin", str(fork)); g("remote", "add", "upstream", str(upstream))
+g("config", "core.hooksPath", f"{exp.name}/hooks")
+g("push", "-q", "--no-verify", "upstream", "main")
+base = g("push", "-q", "origin", "main")
+g("checkout", "-q", "-b", "theirs")                       # upstream's own work, outside our folder, already published
+(repo / "other").mkdir()
+(repo / "other" / "demo.sh").write_text("command -v x >" + "/" + "dev/null && x\n")
+g("add", "-A"); g("commit", "-q", "--no-verify", "-m", "Add other")
+g("push", "-q", "--no-verify", "upstream", "theirs:main"); g("fetch", "-q", "upstream")
+g("checkout", "-q", "main"); g("merge", "-q", "--no-ff", "--no-edit", "upstream/main")
+merged = g("push", "-q", "origin", "main")
+if base.returncode != 0:
+    print("the base push was refused: " + base.stderr.strip()[-200:]); sys.exit(1)
+verdict(merged.returncode == 0, "the merge of a published upstream commit was pushed" if merged.returncode == 0
+        else "refused for upstream's commit: " + merged.stderr.strip()[-160:])
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree
