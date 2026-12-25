@@ -48,6 +48,11 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   eval_records_inputs  kws_eval.py writes the sha256 of every input, the seeds and the code state into its result
   eval_code_state_own_output  the "folder differs from the commit" flag stays false for untracked files in
                      results/ (the run's own log) and turns true for a changed tracked script or a new untracked one
+  run_eval_val_keeps_record  run_eval.sh val names the commit in its record and, run again on that commit, refuses
+                     before its log is touched (Zcode team chat 293)
+  run_eval_seeds_checked_first  run_eval.sh test with a repeated seed refuses before results/kws/test is made or a
+                     feature is built
+  run_eval_failure_says_next  a failed step of run_eval.sh test says no statistics were computed and how to try again
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -83,6 +88,7 @@ OLD_DEVNULL = "4b04756"      # before the standard devices (null, std streams) s
 OLD_EOL = "23c0a08"          # before .gitattributes kept this folder's text files LF on every checkout
 OLD_EVAL = "983fa5e"         # kws_eval.py before the guards of Zcode team chat 286
 OLD_CODESTATE = "a891771"    # before the code state stopped counting the run's own output as a change
+OLD_RUNEVAL = "3d1a92c"      # run_eval.sh before the fixes of Zcode team chat 293
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -170,6 +176,36 @@ def run_eval(run_list):
     except SystemExit as e:
         return e.code
     return None
+'''
+
+RUN_EVAL_FAKES = r'''
+import shutil, subprocess as sp
+exp = scripts_dir.parent
+work = pathlib.Path(tempfile.mkdtemp())
+build = work / "build"
+for s in range(3):                                     # run_eval.sh only checks that the three run files exist
+    (build / "kws" / "train" / f"g_seed{s}").mkdir(parents=True)
+    (build / "kws" / "train" / f"g_seed{s}" / "best.pt").write_bytes(b"run")
+(exp / "local.json").write_text(json.dumps({"build_dir": str(build), "cpu_threads": 3, "data_root": str(work / "data")}))
+mark = work / "features_ran"
+# stand-ins for the steps run_eval.sh calls: what is checked here is the script around them
+(scripts_dir / "kws_eval.py").write_text(
+    "import sys\nout = sys.argv[sys.argv.index('--out') + 1]\n"
+    "for i in range(7):\n    print('line', i)\n"
+    "try:\n    open(out, 'x').write('{}')\n"
+    "except FileExistsError:\n    print('refused: exists'); sys.exit(1)\n")
+(scripts_dir / "kws_features.py").write_text(
+    "import os, sys\nopen(os.environ['FEATURES_MARK'], 'w').write('ran')\nprint('no data'); sys.exit(1)\n")
+clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+if os.name == "nt":       # Git for Windows' bash: the one on PATH may be another (WSL's)
+    ep = pathlib.Path(sp.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
+    bash = str(ep.parents[2] / "bin" / "bash.exe")
+else:
+    bash = shutil.which("bash")
+def run_eval_sh(*args):
+    r = sp.run([bash, "results/kws/run_eval.sh", *args], cwd=exp, capture_output=True, text=True,
+               env=dict(clean, PY=sys.executable.replace(chr(92), "/"), FEATURES_MARK=str(mark)))
+    return r.returncode, r.stdout + r.stderr
 '''
 
 CHECKS = {
@@ -821,6 +857,34 @@ with open(scripts_dir / "kws_graph.py", "a") as f:
 edited = flag()                                          # a tracked script changed: a change
 ok = own is False and new_file is True and edited is True
 verdict(ok, f"own output {own}, untracked script {new_file}, edited script {edited}")
+'''),
+    "run_eval_val_keeps_record": (OLD_RUNEVAL, PRELUDE + RUN_EVAL_FAKES + r'''
+g = lambda *a: sp.run(["git", "-C", str(exp), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      check=True, capture_output=True, text=True, env=clean)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "tree")
+rev = g("rev-parse", "--short=7", "HEAD").stdout.strip()
+reh = exp / "results" / "kws" / "rehearsal"
+snap = lambda: {f.name: f.read_bytes() for f in reh.glob("val_g_*")}
+rc1, _ = run_eval_sh("val", "g", "0", "1", "2")
+first = snap()
+rc2, msg2 = run_eval_sh("val", "g", "0", "1", "2")
+second = snap()
+named = sorted(first) == sorted([f"val_g_seeds012_{rev}.json", f"val_g_seeds012_{rev}.out"])
+ok = rc1 == 0 and named and rc2 != 0 and second == first
+verdict(ok, f"record {sorted(first)}, commit {rev}; again: exit {rc2}, record "
+            f"{'unchanged' if second == first else 'changed'}")
+'''),
+    "run_eval_seeds_checked_first": (OLD_RUNEVAL, PRELUDE + RUN_EVAL_FAKES + r'''
+rc, msg = run_eval_sh("test", "--open-test", "g", "0", "0", "1")
+made = (exp / "results" / "kws" / "test").exists()
+ok = rc != 0 and not made and not mark.exists() and "seeds" in msg
+verdict(ok, f"exit {rc}, results/kws/test made: {made}, features built: {mark.exists()}")
+'''),
+    "run_eval_failure_says_next": (OLD_RUNEVAL, PRELUDE + RUN_EVAL_FAKES + r'''
+rc, msg = run_eval_sh("test", "--open-test", "g", "0", "1", "2")
+line = next((l for l in msg.splitlines() if l.startswith("FAILED")), "")
+ok = rc == 1 and mark.exists() and "No statistics were computed" in line and "move" in line
+verdict(ok, f"exit {rc}, said: {line or '(no FAILED line)'}")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

@@ -3,12 +3,15 @@
 # Usage, from the experiment folder, PY = the project's Python:
 #   PY=<python> bash results/kws/run_eval.sh val GRAPH SEED SEED SEED              the rehearsal, not a result
 #   PY=<python> bash results/kws/run_eval.sh test --open-test GRAPH SEED SEED SEED  the test, read once
-# val:  kws_eval.py --part val on the CPU; result in results/kws/rehearsal/.
+# val:  kws_eval.py --part val on the CPU; result in results/kws/rehearsal/val_GRAPH_seedsSSS_COMMIT.{json,out}, the
+#       commit in the name, so a rehearsal of new code is a new record; refused when either file exists.
 # test: the features of the test part and of the full testing list (kws_features.py), every one of their clips
 #       through FFmpeg's software decoder bit-exact against the simulator for each seed (section 6; the seeds run
 #       side by side, each with its share of the CPU threads), then kws_eval.py on the CPU (sections 7 and 8).
 #       Results in results/kws/test/; refused when that folder exists, so the test cannot be read twice by this
-#       script. The NVDEC and Chrome samples of section 6 are separate steps.
+#       script. A failed step says whether the statistics were computed. The NVDEC and Chrome samples of section 6
+#       are separate steps.
+# Both: the three seeds must differ, checked before anything is made (Zcode team chat 293).
 # Everything runs on the CPU (cpu_threads from local.json), so a model held on the card by DPC does not matter.
 # pipefail: a failing step fails its pipeline, and the `|| ...` after it says which step.
 # Console output passes through conf.py scrub; result files are scrubbed in place before they are committed.
@@ -26,6 +29,8 @@ elif [ "$mode" != val ]; then
 fi
 [ "$#" -eq 4 ] || usage
 graph="$1"; shift
+[ "$(printf '%s\n' "$@" | sort -u | wc -l)" -eq 3 ] \
+  || { echo "refused: the three seeds must differ (got $*); nothing was made" >&2; exit 2; }
 K="$("$PY" scripts/conf.py get build_dir)/kws"
 THREADS="$("$PY" scripts/conf.py get cpu_threads)"
 runs=()
@@ -36,25 +41,42 @@ mkdir -p results/kws/logs
 t0=$(date +%s)
 
 if [ "$mode" = val ]; then
+  rev="$(git rev-parse --short=7 HEAD)" \
+    || { echo "refused: not a git checkout; the rehearsal record names its commit" >&2; exit 2; }
+  base="results/kws/rehearsal/val_${tag}_${rev}"
+  out="$base.json"
+  for f in "$base.json" "$base.out"; do   # before the pipe: tee would empty an existing log first (Zcode team chat 293)
+    [ ! -e "$f" ] || { echo "refused: $f exists; a rehearsal of this commit is recorded, nothing was changed" >&2; exit 2; }
+  done
   mkdir -p results/kws/rehearsal
-  out="results/kws/rehearsal/val_${tag}.json"
   "$PY" scripts/kws_eval.py --part val --device cpu --threads "$THREADS" --feats "$K/feats" --runs "${runs[@]}" \
-    --judge "$K/judge" --out "$out" 2>&1 | "$PY" scripts/conf.py scrub | tee "results/kws/rehearsal/val_${tag}.out" \
+    --judge "$K/judge" --out "$out" 2>&1 | "$PY" scripts/conf.py scrub | tee "$base.out" \
     || { echo "FAILED: kws_eval.py"; exit 1; }
   "$PY" scripts/conf.py scrub-file "$out"
-  echo "REHEARSAL_DONE in $(( $(date +%s) - t0 )) s" | tee -a "results/kws/rehearsal/val_${tag}.out"
+  echo "REHEARSAL_DONE in $(( $(date +%s) - t0 )) s" | tee -a "$base.out"
   exit 0
 fi
 
 T=results/kws/test
-[ ! -e "$T" ] || { echo "refused: $T exists; the test has been read" >&2; exit 2; }
+[ ! -e "$T" ] || { echo "refused: $T exists (a reading, or a failed attempt: see its files and the team chat);" \
+  "this script does not run the test twice" >&2; exit 2; }
+# a failed step: say whether the statistics were computed, and how to try again (Zcode team chat 293)
+failed() {
+  if [ -e "$T/result.json" ]; then
+    echo "FAILED: $1. The statistics WERE computed ($T/result.json exists): this is the reading; do not run again."
+  else
+    echo "FAILED: $1. No statistics were computed (no $T/result.json). To try again: move $T aside by hand and" \
+      "say so in the team chat."
+  fi
+  exit 1
+}
+ROOT="$("$PY" scripts/conf.py get data_root)"   # before the folder is made: a missing entry leaves nothing behind
 mkdir -p "$T"
-ROOT="$("$PY" scripts/conf.py get data_root)"
 for part in test test_full; do
   "$PY" scripts/kws_features.py --root "$ROOT" --manifest results/kws/manifest.json --part "$part" --out "$K/feats" \
     --open-test 2>&1 | "$PY" scripts/conf.py scrub | tee "$T/features_$part.out" \
-    || { echo "FAILED: features $part"; exit 1; }
-  cp "$K/feats/${part}_meta.json" "$T/"
+    || failed "features $part"
+  cp "$K/feats/${part}_meta.json" "$T/" || failed "copying the features' meta file of $part"
 done
 
 # section 6: the seeds side by side, each with an equal share of the threads; one decoder thread each (sw)
@@ -71,12 +93,12 @@ for i in "${!runs[@]}"; do
 done
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
-tail -n 1 "$T"/exact_seed*.out
-[ "$fail" -eq 0 ] || { echo "FAILED: a clip is not bit-exact or a decoder run broke (see $T/exact_*.out)"; exit 1; }
+tail -n 1 "$T"/exact_seed*.out || true
+[ "$fail" -eq 0 ] || failed "a clip is not bit-exact or a decoder run broke (see $T/exact_*.out)"
 echo "section 6 done in $(( $(date +%s) - t0 )) s"
 
 "$PY" scripts/kws_eval.py --part test --open-test --device cpu --threads "$THREADS" --feats "$K/feats" \
   --runs "${runs[@]}" --judge "$K/judge" --out "$T/result.json" 2>&1 | "$PY" scripts/conf.py scrub | tee "$T/result.out" \
-  || { echo "FAILED: kws_eval.py"; exit 1; }
-"$PY" scripts/conf.py scrub-file "$T/result.json" "$T"/exact_*.json "$T"/*_meta.json
+  || failed "kws_eval.py"
+"$PY" scripts/conf.py scrub-file "$T/result.json" "$T"/exact_*.json "$T"/*_meta.json || failed "scrubbing the records"
 echo "TEST_READ in $(( $(date +%s) - t0 )) s" | tee -a "$T/result.out"
