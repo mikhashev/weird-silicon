@@ -91,3 +91,12 @@ Speech post-filter in the decoder, step 2.2 on validation, seed 0: the ideal-rat
 - **Graph choice (Mike team chat 223):** one seed of v0 and one of v1, the graph with the better exact validation accuracy (ties wrong) is chosen, then two more seeds of it. The test stays closed.
 
 **5. 2026-12-25, the speed check and the recipe of the full runs (rule of dated note 4; Mike team chat 223).** Run with `results/kws/run_gpu_speed.sh`, the card free before it (0 % load), `--deterministic`; results in `results/kws/speed_v0.json`, `speed_v1.json`. At batch 64 the card is already at about 96 % load: v0 0.54 s a float step and 0.61 s a QAT step, v1 the same within 1 %. Batch 128 gives 1.10 times the clips per second in float, and its QAT step does not fit within `train.gpu_frac` (out of memory). The rule is not met for either graph, so **batch 64 with 3,000 + 3,000 steps stays**: `settings.json` sha256 `6f26edc0a9b500f423d328dfe8d7bd05ad9c7f2bd6a7f9316b35656854edbc3a` (commit `05cb32c`), `--deterministic`, the same recipe for both graphs and every seed. A full run takes about an hour. A first speed attempt stopped before measuring (cuBLAS workspace not set for deterministic CUDA; fixed, its log kept).
+
+**6. 2026-12-25, step 1 of the full runs and the graph choice (rule of dated note 4; Mike team chat 226).** Run with `results/kws/run_train.sh v0 0 v1 0`, the card and its lease free before it, `--deterministic`, `settings.json` sha256 `6f26edc0a9b500f423d328dfe8d7bd05ad9c7f2bd6a7f9316b35656854edbc3a`, about 59 minutes a run, no interruption. Exact validation accuracy (4,200 clips, 12 × 350, ties wrong; no tie occurred):
+
+| graph | parameters | best float (step) | best exact, the checkpoint kept (step) | without the 0..255 limits at that checkpoint |
+|---|---|---|---|---|
+| v0 | 12,120 | 63.69 % (3,000) | **66.71 %** (5,500, QAT) | 8.64 % |
+| v1 | 13,400 | 61.38 % (3,000) | 64.00 % (6,000, QAT, the last step) | 3.07 % |
+
+By the rule **v0 is chosen**; the next step is two more seeds of v0 (seeds 1 and 2) with the same recipe, on Mike's word. One seed per graph: the 2.7-point gap is not a measured difference between the graphs, only the choice the rule asked for. v1 was still improving at its last step. The linear judge (B) reads 56.24 % on the same validation set; the comparison with it is made on the test only (section 7). Results in `results/kws/train/` (the result and log of each run, sha256 of each kept checkpoint), the console output in `results/kws/logs/run_train_v0_v1_seed0.out`. The test stays closed.
