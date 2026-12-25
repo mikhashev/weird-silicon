@@ -46,6 +46,8 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   eval_keeps_existing_out  kws_eval.py does not overwrite an existing result file
   eval_checks_arrays   kws_eval.py refuses arrays whose classes differ from the committed manifest's
   eval_records_inputs  kws_eval.py writes the sha256 of every input, the seeds and the code state into its result
+  eval_code_state_own_output  the "folder differs from the commit" flag stays false for untracked files in
+                     results/ (the run's own log) and turns true for a changed tracked script or a new untracked one
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -80,6 +82,7 @@ OLD_UPSTREAM = "c8f3a6a"     # before pre-push skipped commits already on a remo
 OLD_DEVNULL = "4b04756"      # before the standard devices (null, std streams) stopped counting as machine places
 OLD_EOL = "23c0a08"          # before .gitattributes kept this folder's text files LF on every checkout
 OLD_EVAL = "983fa5e"         # kws_eval.py before the guards of Zcode team chat 286
+OLD_CODESTATE = "a891771"    # before the code state stopped counting the run's own output as a change
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -793,6 +796,31 @@ ok = (got == want and inp.get("settings_json_sha256") == sha(exp / "settings.jso
       and "code" in inp and inp.get("device") == "cpu")
 verdict(ok, "every input's sha256, the seeds, the device and the code state recorded" if ok
         else f"inputs recorded: {sorted(inp) or 'none'}")
+'''),
+    "eval_code_state_own_output": (OLD_CODESTATE, PRELUDE + EVAL_FAKES + r'''
+import subprocess as sp
+clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+g = lambda *a: sp.run(["git", "-C", str(exp), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      check=True, capture_output=True, env=clean)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "tree")
+def flag():
+    if out.exists():
+        out.unlink()
+    code = run_eval(runs)
+    if code not in (None, 0):
+        print(f"the run itself failed: {code}"); sys.exit(1)
+    return json.loads(out.read_text())["inputs"]["code"]["experiment_folder_differs_from_commit"]
+(exp / "results" / "kws" / "rehearsal").mkdir(parents=True, exist_ok=True)
+(exp / "results" / "kws" / "rehearsal" / "val_run.out").write_text("log opened by run_eval.sh\n")
+own = flag()                                             # only the run's own output is untracked: not a change
+(scripts_dir / "kws_new_helper.py").write_text("X = 1\n")
+new_file = flag()                                        # an untracked script: a change
+(scripts_dir / "kws_new_helper.py").unlink()
+with open(scripts_dir / "kws_graph.py", "a") as f:
+    f.write("# edited\n")
+edited = flag()                                          # a tracked script changed: a change
+ok = own is False and new_file is True and edited is True
+verdict(ok, f"own output {own}, untracked script {new_file}, edited script {edited}")
 '''),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

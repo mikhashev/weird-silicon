@@ -26,7 +26,8 @@ with exclusive creation, so "read once" is held by the script and not by a flag;
 different seeds of one graph; every array read is checked against the committed manifest (its sha256 recorded in
 the arrays' meta file, the arrays' own sha256, and the class and speaker of every clip, in order). The result
 records the sha256 of every input (the three best.pt, (B)'s files, the arrays, the manifest, settings.json), the
-device, the thread count and the commit of the code.
+device, the thread count and the commit of the code, with whether the folder differs from it (untracked files
+in results/ do not count: they are the run's own output).
 
 Usage: python scripts/kws_eval.py --feats DIR --runs R0/best.pt R1/best.pt R2/best.pt --judge DIR --out FILE --open-test
        python scripts/kws_eval.py --part val --device cpu --feats DIR --runs ... --judge DIR --out FILE   (rehearsal)
@@ -67,12 +68,16 @@ def sha256_file(path) -> str:
 
 
 def code_state():
-    """the commit of this code and whether the experiment folder differs from it (None outside a git checkout)"""
+    """the commit of this code and whether the experiment folder differs from it (None outside a git checkout).
+    Differs: a tracked file changed anywhere in the folder, or an untracked file outside results/. Untracked files
+    in results/ are this run's own output (run_eval.sh opens its log before this script starts), not code."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         run = lambda *a: subprocess.run(["git", *a], cwd=conf.EXP, capture_output=True, text=True, env=env, check=True)
         head = run("rev-parse", "HEAD").stdout.strip()
-        dirty = bool(run("status", "--porcelain", "--", ".").stdout.strip())
+        tracked = run("status", "--porcelain", "--untracked-files=no", "--", ".").stdout.strip()
+        untracked = run("ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude)results").stdout.strip()
+        dirty = bool(tracked or untracked)
         return {"commit": head, "experiment_folder_differs_from_commit": dirty}
     except (OSError, subprocess.CalledProcessError):
         return {"commit": None, "experiment_folder_differs_from_commit": None}
