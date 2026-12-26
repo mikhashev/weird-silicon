@@ -66,12 +66,24 @@ Expected: old -> 10 (caught), new -> 0 (holds).
                      reads anything; on a clean one it writes its result (control)
   exact_refuses_empty_run  kws_exact.py refuses --chunk -1 and an empty input instead of reporting bit-exact;
                      with a faithful decoder it passes and records every frame compared (control)
-  features_train_needs_hashes  kws_features.py refuses to build the training part without --hashes
+  features_train_needs_hashes  kws_features.py refuses to build the training part without --hashes; the check
+                     passes only on that refusal (a no-op build fails it) and the part builds with the hash list
   train_checks_array_meta  kws_train.py refuses arrays that differ from their meta file; matching ones train
+  The second outside review, of 3d5a564 (team chat 335), and Zcode's correction (338):
+  exact_compares_every_frame  kws_exact.py compares every frame of a clip after its first mismatch: clips x frames
+                     comparisons made, as many as the report says, and a non-zero exit
+  train_checks_labels  kws_train.py refuses train or val labels other than the audited ones (two swapped, every
+                     class still there); the audited ones train
+  judge_b_checks_labels  kws_judge_b.py refuses the same; the audited ones are fitted
+  judge_b_new_folder  kws_judge_b.py refuses a folder that already holds a judge and leaves its files as they were
+  eval_refuses_other_manifest  kws_eval.py refuses a --manifest other than the committed one before it reads
+                     anything, even when the arrays name that other manifest
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
-plus one check of the new code only (no old error to catch there, said so in the table):
+plus checks of the new code only (no old error to catch there, said so in the table):
   qat_kws_train      kws_train.py trains through the integer arithmetic
+  label_audit_catches_swap  kws_arrays.py, on arrays built by kws_features.py from a small dataset, writes its record;
+                     with two training labels swapped it refuses and writes none
 
 Usage: python scripts/test_regressions.py [--new HEAD]
 """
@@ -105,6 +117,7 @@ OLD_EVAL = "983fa5e"         # kws_eval.py before the guards of Zcode team chat 
 OLD_CODESTATE = "a891771"    # before the code state stopped counting the run's own output as a change
 OLD_RUNEVAL = "3d1a92c"      # run_eval.sh before the fixes of Zcode team chat 293
 OLD_GUARDS = "f06a7a9"       # the state the outside review of team chat 320 read (one-time test guards)
+OLD_REVIEW5 = "3d5a564"      # the state the second outside review of team chat 335 read
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -130,14 +143,19 @@ def verdict(ok, why):
     print(("HOLDS: " if ok else "VIOLATED: ") + why, flush=True)
     sys.exit(HOLDS if ok else VIOLATED)
 def write_meta(feats):
-    """meta files for synthetic train/val arrays, as kws_features.py writes them (kws_train.py checks them)"""
+    """meta files for synthetic train/val arrays, as kws_features.py writes them, and the tree's label audit record
+    for their labels, as kws_arrays.py writes it (kws_train.py and kws_judge_b.py check both)"""
     import hashlib as _h
     man = scripts_dir.parent / "results" / "kws" / "manifest.json"
     msha = _h.sha256(man.read_bytes()).hexdigest() if man.exists() else None
+    pin = {"manifest_sha256": msha, "files": {}}
     for part in ("train", "val"):
         xa = np.load(pathlib.Path(feats) / f"{part}_x.npy")
         (pathlib.Path(feats) / f"{part}_meta.json").write_text(json.dumps(
             {"x_sha256": _h.sha256(np.ascontiguousarray(xa).tobytes()).hexdigest(), "manifest_sha256": msha}))
+        pin["files"][f"{part}_y.npy"] = _h.sha256((pathlib.Path(feats) / f"{part}_y.npy").read_bytes()).hexdigest()
+    if man.exists():
+        (man.parent / "labels.json").write_text(json.dumps(pin))
 '''
 
 TRAIN22B_FAKES = r'''
@@ -211,11 +229,12 @@ def clear():
     for f in (out, started):
         if f.exists():
             f.unlink()
-def run_eval(run_list, part="val"):
+def run_eval(run_list, part="val", extra=()):
     """kws_eval.py's main (the rehearsal part by default); returns the SystemExit code (None when it finished)"""
     import kws_eval as E
     sys.argv = ["kws_eval.py", "--part", part, *(["--open-test"] if part == "test" else []), "--device", "cpu",
-                "--threads", "4", "--feats", str(feats), "--runs", *run_list, "--judge", str(jd), "--out", str(out)]
+                "--threads", "4", "--feats", str(feats), "--runs", *run_list, "--judge", str(jd), "--out", str(out),
+                *extra]
     try:
         E.main()
     except SystemExit as e:
@@ -988,6 +1007,7 @@ rng = np.random.default_rng(0)
 for p, n in (("train", 48), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 J.SOLVER["max_iter"] = 1
 sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu"]
 try:
@@ -1071,18 +1091,38 @@ verdict(control and c_neg != 0 and c_empty != 0, f"faithful decoder: exit {c_ok}
         f"{rec.get('frames_compared') if rec else None}; --chunk -1: exit {c_neg}; empty input: exit {c_empty}")
 """),
     "features_train_needs_hashes": (OLD_GUARDS, PRELUDE + r"""
-import kws_features as KF
+import hashlib, wave, kws_features as KF, kws_manifest as M
 work = pathlib.Path(tempfile.mkdtemp())
-man = {"list_files_sha256": {}, "hash_list": {"sha256": "-"},
-       "parts": {"train": {"silence": [], "counts_per_class": {}}}}
-try:
-    KF.build_part(work / "root", man, "train", work / "out")
-    why = "built without --hashes"
-except SystemExit as e:
-    why = str(e)
-except Exception as e:  # noqa: BLE001
-    why = f"{type(e).__name__}: {e}"
-verdict("--hashes" in why and not (work / "out").exists(), f"train without --hashes: {why[:100]}")
+root = work / "root"                       # a dataset of one word clip, with its list files and hash list
+clip = f"{M.TARGETS[0]}/a_nohash_0.wav"
+(root / M.TARGETS[0]).mkdir(parents=True)
+with wave.open(str(root / clip), "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(M.RATE); w.writeframes(np.zeros(M.CLIP, "<i2").tobytes())
+for n in (M.VAL_LIST, M.TEST_LIST):
+    (root / n).write_text("")
+listing = f"{M.sha_file(root / clip)}  {clip}\n".encode()
+(work / "hashes.txt").write_bytes(listing)
+counts = {c: 0 for c in M.CLASSES}
+counts[M.CLASSES[M.class_of(clip)]] = 1
+man = {"list_files_sha256": {n: M.sha_file(root / n) for n in (M.VAL_LIST, M.TEST_LIST)},
+       "hash_list": {"sha256": hashlib.sha256(listing).hexdigest()},
+       "parts": {"train": {"silence": [], "counts_per_class": counts}}}
+def judged(build, out):
+    # passes only on the expected refusal: a normal return or any other exception fails (the review of 3d5a564)
+    refused, why = False, "returned normally"
+    try:
+        build(root, man, "train", out)
+    except SystemExit as e:
+        refused, why = True, str(e)
+    except Exception as e:  # noqa: BLE001
+        why = f"{type(e).__name__}: {e}"
+    return refused and "--hashes" in why and not out.exists(), why
+ok, why = judged(KF.build_part, work / "out")
+noop_ok, _ = judged(lambda *a, **k: None, work / "out_noop")        # a build that does nothing must fail the check
+KF.build_part(root, man, "train", work / "good", hashes_path=work / "hashes.txt")
+built = (work / "good" / "train_x.npy").exists()
+verdict(ok and not noop_ok and built, f"train without --hashes: {why[:90]}; a no-op build fails the check "
+        f"{not noop_ok}; with the hash list it builds {built}")
 """),
     "train_checks_array_meta": (OLD_GUARDS, PRELUDE + r"""
 import kws_train as K
@@ -1105,6 +1145,176 @@ xt = np.load(work / "train_x.npy"); xt[0, 0, 0] ^= 1; np.save(work / "train_x.np
 why = train(work / "b")
 refused = why is not None and "differs" in why and not (work / "b" / "v0_seed0" / "best.pt").exists()
 verdict(control and refused, f"matching arrays trained {control}; a changed array refused {refused} ({why})")
+"""),
+    "exact_compares_every_frame": (OLD_REVIEW5, PRELUDE + r"""
+import kws_exact as E, kws_carrier as kc, kws_graph
+work = pathlib.Path(tempfile.mkdtemp())
+g = kws_graph.GRAPHS["v0"](seed=0)
+m = kc.Carrier(g)
+torch.save({"state": m.state_dict(), "graph": "v0", "seed": 0, "step": 0,
+            "tables": {k: torch.from_numpy(v) for k, v in m.int_tables().items()}}, work / "ck.pt")
+n_frames = len(g.layers) + 1
+sims = []
+real_frames = kc.Carrier.frames_int
+def frames_int(self, x):
+    f = real_frames(self, x); sims.append(f); return f
+kc.Carrier.frames_int = frames_int
+counting, calls, real_eq = [False], [0], np.array_equal
+def eq(*a, **k):
+    calls[0] += counting[0]
+    return real_eq(*a, **k)
+np.array_equal = eq                              # the comparisons after the decoder ran are counted
+def decode(stream, W, H, decoder):               # the simulator's frames, frame 0 of every clip changed
+    out = np.concatenate([np.stack(f) for f in sims]).astype(np.uint8); sims.clear()
+    out[::n_frames] ^= 1
+    counting[0] = True
+    return out
+E.decode = decode
+np.save(work / "val_x.npy", np.random.default_rng(0).integers(0, 256, (2, 40, 98)).astype(np.uint8))
+sys.argv = ["kws_exact.py", "--ckpt", str(work / "ck.pt"), "--feats", str(work), "--part", "val",
+            "--decoder", "sw", "--chunk", "2", "--out", str(work / "r.json")]
+code = 0
+try:
+    E.main()
+except SystemExit as e:
+    code = e.code if isinstance(e.code, int) else 1
+rec = json.loads((work / "r.json").read_text()) if (work / "r.json").exists() else {}
+ok = code != 0 and calls[0] == 2 * n_frames and rec.get("frames_compared") == 2 * n_frames
+verdict(ok, f"frame 0 of each of 2 clips changed: exit {code}, {calls[0]} comparisons made of {2 * n_frames}, "
+            f"report says {rec.get('frames_compared')} compared")
+"""),
+    "train_checks_labels": (OLD_REVIEW5, PRELUDE + r"""
+import kws_train as K
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
+def train(out):
+    sys.argv = ["kws_train.py", "--feats", str(work), "--out", str(out), "--device", "cpu", "--steps-float", "2",
+                "--steps-qat", "2", "--batch", "2", "--eval-every", "2", "--eval-batch", "8"]
+    try:
+        K.main()
+    except SystemExit as e:
+        return str(e.code)
+    return None
+control = train(work / "a") is None and (work / "a" / "v0_seed0" / "best.pt").exists()
+refused = {}
+for part in ("train", "val"):
+    y = np.load(work / f"{part}_y.npy"); keep = y.copy()
+    y[[0, 1]] = y[[1, 0]]; np.save(work / f"{part}_y.npy", y)      # two labels swapped: every class still there
+    why = train(work / f"b_{part}")
+    refused[part] = why is not None and "label" in why and not (work / f"b_{part}" / "v0_seed0" / "best.pt").exists()
+    np.save(work / f"{part}_y.npy", keep)
+verdict(control and all(refused.values()), f"audited labels trained {control}; two labels swapped refused: {refused}")
+"""),
+    "judge_b_checks_labels": (OLD_REVIEW5, PRELUDE + r"""
+import kws_judge_b as J
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 48), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
+J.SOLVER["max_iter"] = 1                         # quick; whether it converges is not what is checked here
+def fit(out):
+    sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(out), "--device", "cpu"]
+    try:
+        J.main()
+    except SystemExit as e:
+        return str(e.code)
+    return None
+fit(work / "a")
+control = (work / "a" / "judge_b.json").exists()
+refused = {}
+for part in ("train", "val"):
+    y = np.load(work / f"{part}_y.npy"); keep = y.copy()
+    y[[0, 1]] = y[[1, 0]]; np.save(work / f"{part}_y.npy", y)      # two labels swapped: every class still there
+    why = fit(work / f"b_{part}")
+    refused[part] = "label" in str(why) and not (work / f"b_{part}" / "judge_b.json").exists()
+    np.save(work / f"{part}_y.npy", keep)
+verdict(control and all(refused.values()), f"audited labels fitted {control}; two labels swapped refused: {refused}")
+"""),
+    "judge_b_new_folder": (OLD_REVIEW5, PRELUDE + r"""
+import kws_judge_b as J
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 48), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
+J.SOLVER["max_iter"] = 1                         # the new fit does not converge
+out = work / "out"; out.mkdir()
+for n in ("judge_b_W.npy", "judge_b_b.npy"):     # an earlier judge's files in the folder
+    np.save(out / n, np.full(3, 7.0))
+(out / "judge_b.json").write_text(json.dumps({"converged": True}))
+before = {f.name: f.read_bytes() for f in out.iterdir()}
+sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(out), "--device", "cpu"]
+why = None
+try:
+    J.main()
+except SystemExit as e:
+    why = str(e.code)
+after = {f.name: f.read_bytes() for f in out.iterdir()}
+ok = after == before and "new folder" in str(why)
+verdict(ok, f"a folder with an earlier judge: files unchanged {after == before}, said {str(why)[:90]}")
+"""),
+    "eval_refuses_other_manifest": (OLD_REVIEW5, PRELUDE + EVAL_FAKES + r"""
+alt_raw = json.dumps(dict(json.loads(raw), note="another manifest")).encode()
+alt = work / "other_manifest.json"
+alt.write_bytes(alt_raw)
+meta = json.loads((feats / "val_meta.json").read_text())
+meta["manifest_sha256"] = hashlib.sha256(alt_raw).hexdigest()     # arrays that name the other manifest
+(feats / "val_meta.json").write_text(json.dumps(meta))
+code = run_eval(runs, extra=("--manifest", str(alt)))
+refused = "committed manifest" in str(code) and not out.exists() and not started.exists()
+verdict(refused, f"a manifest other than the committed one: refused before reading {refused} "
+        f"({str(code)[:90] if code else code!r})")
+"""),
+    "label_audit_catches_swap": (None, PRELUDE + r"""
+import hashlib, wave, kws_features as KF, kws_manifest as M, kws_arrays as KA
+work = pathlib.Path(tempfile.mkdtemp())
+root, fd = work / "root", work / "feats"
+def wav(rel):
+    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(root / rel), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(M.RATE)
+        w.writeframes(np.random.default_rng(len(rel)).integers(-99, 99, M.CLIP).astype("<i2").tobytes())
+train = [f"{M.TARGETS[0]}/a_nohash_0.wav", f"{M.TARGETS[1]}/b_nohash_0.wav"]
+held = f"{M.TARGETS[2]}/c_nohash_0.wav"          # a validation clip: listed, so not a training clip
+for rel in train + [held]:
+    wav(rel)
+(root / M.VAL_LIST).write_text(held + "\n"); (root / M.TEST_LIST).write_text("")
+listing = "".join(f"{M.sha_file(root / r)}  {r}\n" for r in sorted(train + [held])).encode()
+(work / "hashes.txt").write_bytes(listing)
+counts = {c: 0 for c in M.CLASSES}
+for r in train:
+    counts[M.CLASSES[M.class_of(r)]] += 1
+man = {"list_files_sha256": {n: M.sha_file(root / n) for n in (M.VAL_LIST, M.TEST_LIST)},
+       "hash_list": {"sha256": hashlib.sha256(listing).hexdigest()},
+       "parts": {"train": {"silence": [], "counts_per_class": counts},
+                 "val": {"entries": [{"path": held, "sha256": M.sha_file(root / held), "class": M.class_of(held),
+                                      "speaker": M.speaker_of(held)}], "silence": []}}}
+KA.MANIFEST.write_text(json.dumps(man))
+msha = M.sha_file(KA.MANIFEST)
+for part in ("train", "val"):
+    KF.build_part(root, man, part, fd, hashes_path=work / "hashes.txt", manifest_sha=msha)
+def audit():
+    if KA.LABELS.exists():
+        KA.LABELS.unlink()
+    sys.argv = ["kws_arrays.py", "--root", str(root), "--hashes", str(work / "hashes.txt"), "--feats", str(fd)]
+    try:
+        KA.main()
+    except SystemExit as e:
+        return str(e)
+    return None
+control = audit() is None and KA.LABELS.exists()
+y = np.load(fd / "train_y.npy"); y[[0, 1]] = y[[1, 0]]; np.save(fd / "train_y.npy", y)   # two labels swapped
+why = audit()
+caught = why is not None and "do not match" in why and not KA.LABELS.exists()
+verdict(control and caught, f"built arrays audited, record written {control}; two train labels swapped: refused, "
+        f"no record {caught}")
 """),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree

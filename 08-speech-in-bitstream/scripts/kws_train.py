@@ -9,15 +9,15 @@ The card is shared: the script refuses to start when the card lease (local.json:
 again at every evaluation and, if somebody took the card, saves a checkpoint and exits with code 3 (resume with
 --resume). GPU memory is capped with --gpu-frac.
 
-The arrays are refused unless they are the ones their meta file records and were built from the committed manifest
-(the outside review of f06a7a9; kws_features.py checks the source clips, with --hashes required for train).
+The arrays are read through kws_arrays.load_checked(): x must be the one its meta file records, built from the
+committed manifest, and y the file the label audit checked against it (the outside reviews of f06a7a9 and 3d5a564;
+kws_features.py checks the source clips, with --hashes required for train).
 
 Usage: python scripts/kws_train.py --feats DIR --out DIR --graph v0 --seed 0
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import pathlib
 import sys
@@ -34,6 +34,7 @@ import torch  # noqa: E402
 import torch.nn.functional as F
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import kws_arrays  # noqa: E402
 import kws_carrier as kc  # noqa: E402
 import kws_graph  # noqa: E402
 
@@ -109,24 +110,10 @@ def main():
     out = pathlib.Path(a.out) / f"{a.graph}_seed{a.seed}"
     out.mkdir(parents=True, exist_ok=True)
 
-    fd = pathlib.Path(a.feats)
-    man_sha = hashlib.sha256(pathlib.Path(a.manifest).read_bytes()).hexdigest()
-    arrays = {}
-    for part in ("train", "val"):   # the arrays are the ones their meta file records, built from this manifest
-        xa = np.load(fd / f"{part}_x.npy")
-        mp = fd / f"{part}_meta.json"
-        meta = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
-        why = ("no meta file" if not meta else
-               "x differs from the one its meta file records"
-               if meta.get("x_sha256") != hashlib.sha256(np.ascontiguousarray(xa).tobytes()).hexdigest() else
-               "built from another manifest" if meta.get("manifest_sha256") != man_sha else None)
-        if why:
-            raise SystemExit(f"refused: {part} arrays: {why}; nothing was trained")
-        arrays[part] = xa
-    tx = torch.from_numpy(arrays["train"]).to(dev)
-    ty = torch.from_numpy(np.load(fd / "train_y.npy")).to(dev)
-    vx = torch.from_numpy(arrays["val"]).to(dev)
-    vy = torch.from_numpy(np.load(fd / "val_y.npy")).to(dev)
+    arrays = {part: kws_arrays.load_checked(a.feats, part, a.manifest, what="nothing was trained")
+              for part in ("train", "val")}       # x as its meta records, y as the label audit checked it
+    tx, ty = (torch.from_numpy(v).to(dev) for v in arrays["train"])
+    vx, vy = (torch.from_numpy(v).to(dev) for v in arrays["val"])
     assert tx.dtype == torch.uint8 and tx.shape[1:] == (conf.S["features"]["n_mel"], conf.S["features"]["n_frames"]), tx.shape
     if a.subset:
         gen = np.random.default_rng(a.seed)

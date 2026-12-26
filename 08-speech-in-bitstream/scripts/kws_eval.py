@@ -33,7 +33,8 @@ Preflight (the outside review of f06a7a9): everything that can be checked withou
 part is read, by --preflight (run_eval.sh calls it before it claims results/kws/test) and again at the start of
 the reading: each checkpoint's graph, seed and tables, its sha256 against the committed train/<graph>_seed<N>_best.sha256,
 the graph and seeds asked for; (B)'s three files, converged=true, its weights against the committed
-judge_b_weights.sha256 and its record against the committed judge_b.json; the manifest and its parts; for the test,
+judge_b_weights.sha256 and its record against the committed judge_b.json; the manifest given, byte for byte the
+committed results/kws/manifest.json (the outside review of 3d5a564), and its parts; for the test,
 a folder identical to its commit. Before the arrays are read the script creates <out>.started (exclusive): from then
 on a run that stops without its result is a run that may have computed the statistics, and is not repeated.
 
@@ -158,6 +159,8 @@ def preflight(a, rehearsal):
         if not rec.exists() or json.loads(rec.read_text(encoding="utf-8")) != jmeta:
             bad.append("(B): judge_b.json differs from the committed record")
     try:
+        if sha256_file(a.manifest) != sha256_file(conf.results_dir("kws", "manifest.json")):
+            bad.append("--manifest is not the committed manifest (results/kws/manifest.json)")
         man = json.loads(pathlib.Path(a.manifest).read_bytes())
         need = ["val"] if rehearsal else ["test", "test_full"]
         if [p for p in need if p not in man.get("parts", {})]:

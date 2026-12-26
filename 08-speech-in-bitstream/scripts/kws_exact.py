@@ -9,6 +9,8 @@ B-frames (the receiver builds the stream; a new IDR resets the DPB, team chat 69
 The GPU decoders refuse when the card lease (local.json: card_lease) says the card is held. The test parts need --open-test.
 A run that compared fewer frames than clips x frames per clip is a failure, not a pass: --chunk must be positive,
 the input non-empty, and the report gives the decoder runs and the frames compared (the outside review of f06a7a9).
+Every frame is compared, also after a clip's first mismatch; the report counts the differing frames too (the outside
+review of 3d5a564: the comparison had stopped at a clip's first mismatch while the count went on).
 
 Usage: python scripts/kws_exact.py --ckpt RUN/best.pt --feats DIR --part val --decoder sw [--limit N] --out FILE
 """
@@ -109,19 +111,21 @@ def main():
         if dec.shape[0] != len(xb) * n_frames:
             raise RuntimeError(f"{dec.shape[0]} frames decoded, {len(xb) * n_frames} expected")
         for j, sim in enumerate(sims):
-            first = None
+            differ = []
             for f in range(n_frames):         # every frame is compared, also after a mismatch
+                equal = np.array_equal(dec[j * n_frames + f], sim[f])
                 compared += 1
-                if first is None and not np.array_equal(dec[j * n_frames + f], sim[f]):
-                    first = f
-            if first is not None:
-                bad.append({"clip": i + j, "frame": first})
+                if not equal:
+                    differ.append(f)
+            if differ:
+                bad.append({"clip": i + j, "frame": differ[0], "frames_differing": len(differ)})
         print(f"{min(i + a.chunk, len(x))}/{len(x)} clips, mismatching clips so far {len(bad)}", flush=True)
     if compared != len(x) * n_frames:
         raise SystemExit(f"refused: {compared} frames compared, {len(x)} clips x {n_frames} expected; not a check")
     res = {"ckpt": a.ckpt, "part": a.part, "decoder": a.decoder, "clips": len(x), "frames_per_clip": n_frames,
            "decoder_runs": streams, "frames_compared": compared,
-           "mismatching_clips": len(bad), "first_mismatches": bad[:20], "bframes_bytes": len(bframes)}
+           "mismatching_clips": len(bad), "mismatching_frames": sum(b["frames_differing"] for b in bad),
+           "first_mismatches": bad[:20], "bframes_bytes": len(bframes)}
     pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     print(f"{a.decoder}: {len(x) - len(bad)}/{len(x)} clips bit-exact on all {n_frames} frames "
           f"({streams} decoder runs, {compared} frames compared)")

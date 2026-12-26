@@ -145,3 +145,29 @@ Nothing is retrained or rebuilt: the training part was built with `--hashes` (`r
 | v0 seed 2 `best.pt` | `007f20eb5496681b3fece2f46a86df3d78bafe546de542f81bf6376504c8236d` |
 
 Before the test: the review of these fixes, one rehearsal of `run_eval.sh val` on their commit, the outside reviewer's answer, and Mike's word.
+
+**11. 2026-12-26, after the second outside review, of `3d5a564` (team chat 335; Anti 337, Zcode 338; Mike 340).** The outside reviewer confirmed the guards of note 10 and the statistics, and found three things left: `kws_exact.py` stopped comparing a clip's frames after its first mismatch while its count went on; the regression check of `--hashes` passed also on a build that returned without refusing; and the training scripts checked x but not the labels y. Zcode reproduced the first two by execution; Anti confirmed all three in the code. Fixed, with regression checks that fail on `3d5a564` and pass on the fix, unless said otherwise (`scripts/test_regressions.py`):
+- `kws_exact.py` compares every frame of every clip and reports the frames that differ.
+- The `--hashes` check passes only on the expected refusal. A build that does nothing must fail it, and the part must build with the hash list. This check is about the test itself, so it has no pair on `3d5a564`; on `f06a7a9` it fails, as it should.
+- `kws_train.py` and `kws_judge_b.py` read train and val only through `kws_arrays.load_checked`. x must be as its meta file records, built from the committed manifest. y must be the file the label audit checked (`results/kws/labels.json`).
+- `kws_judge_b.py` refuses an output folder that already holds a judge, and leaves its files as they were (Zcode 338: deleting old weights would be a second way to lose the only copy of (B)).
+- `kws_eval.py` refuses a `--manifest` that is not byte for byte the committed one, before it reads anything.
+
+The label audit (`scripts/kws_arrays.py`, on 2026-12-26, on train and val only; no audio, no test clip; run twice, because only its last print line changed before the commit, and both runs wrote the same record) rebuilt the classes and speakers of both parts from the manifest. For train it used the hash list and the two list files whose sha256 the manifest records, in the order `kws_features.py` builds them. It compared them clip by clip with the frozen arrays:
+- train: 87,843 clips, y and speakers equal, counts per class as the manifest;
+- val: 4,200 clips, y and speakers equal;
+- for both parts, x as its meta file records and the meta naming this manifest.
+Record: `results/kws/labels.json`, log `results/kws/logs/labels_audit.out`. Anti (337) and Zcode (338) had found the same independently; Zcode also recomputed 126 training rows of x from the audio. The label files on disk:
+
+| file | sha256 |
+|---|---|
+| `train_y.npy` | `af6f078970cfb8636038da3536ec56cbb03e95fdb17e7716c798010588807cb8` |
+| `train_spk.npy` | `ef476cc14bd580fa5727b21d833d4d4a231d9861f193ab918838a45f6d057a4a` |
+| `val_y.npy` | `b28c1bea1d25af2056f6a82bf4344d2f9a24c875188946f2a060bc5bdb8b245c` |
+| `val_spk.npy` | `1e0a3b3ed71d1c4c3af10ed8be128ca20aa31437a31dab8392eaf068435efbe9` |
+
+Their files were last written on 2026-12-24, before (B) was fitted and before the three networks were trained (file times; no record of the time names the y hash). Nothing is retrained or refitted; the inputs of the test are those of note 10.
+
+After the test, the result is stated as the criterion of section 8: an observed gain of at least five points, significant against a difference of zero, under the sign-flip test's assumption that, with no difference, each speaker's difference is symmetric about zero. It is not stated as a lower bound of five points.
+
+Before the test: the review of these fixes, the full regression run with its log kept, one rehearsal of `run_eval.sh val` on their commit, the outside reviewer's answer, and Mike's word.

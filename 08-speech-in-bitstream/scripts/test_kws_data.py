@@ -19,6 +19,7 @@ import conf  # noqa: E402
 I16 = np.iinfo(np.int16)
 import kws_judge_b as J  # noqa: E402
 import kws_manifest as M  # noqa: E402
+import kws_arrays as KA  # noqa: E402
 
 
 def raises(exc, fn):
@@ -208,18 +209,27 @@ def test_judge_b():
 
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
+        man = d / "manifest.json"
+        man.write_text("{}")
+        pin = {"manifest_sha256": M.sha_file(man), "files": {}}     # the label audit's record, for these arrays
         for part, n in (("train", 8), ("val", 4)):
             x, y = make(n)
             np.save(d / f"{part}_x.npy", x)
             np.save(d / f"{part}_y.npy", y)
+            (d / f"{part}_meta.json").write_text(json.dumps({"x_sha256": KA.sha_array(x),
+                                                             "manifest_sha256": pin["manifest_sha256"]}))
+            pin["files"][f"{part}_y.npy"] = M.sha_file(d / f"{part}_y.npy")
+        (d / "labels.json").write_text(json.dumps(pin))
         lambdas = [1e-4, 1e-2, 1.0]
         solver = dict(J.SOLVER, max_iter=50)
-        res = J.run(d, d / "out", lambdas=lambdas, solver=solver, log=lambda *_: None)
+        jr = dict(lambdas=lambdas, solver=solver, log=lambda *_: None, manifest=man, labels=d / "labels.json")
+        res = J.run(d, d / "out", **jr)
         assert res["chosen_lambda"] in lambdas and res["val_accuracy"] > 0.95 and res["parameters"] == J.NPARAM
         W, b = np.load(d / "out" / "judge_b_W.npy"), np.load(d / "out" / "judge_b_b.npy")
         assert W.shape == (len(conf.CLASSES), F.NMEL * F.NFRAMES) and b.shape == (len(conf.CLASSES),)
-        J.run(d, d / "out2", lambdas=lambdas, solver=solver, log=lambda *_: None)
+        J.run(d, d / "out2", **jr)
         assert np.array_equal(W, np.load(d / "out2" / "judge_b_W.npy"))
+        assert raises(SystemExit, lambda: J.run(d, d / "out2", **jr))         # a folder with a judge is refused
         print(f"    chosen lambda {res['chosen_lambda']:g}, val accuracy {res['val_accuracy']:.3f}")
 
         # the lease file is named in local.json; here conf.local points at a temporary one

@@ -2,10 +2,14 @@
 
 Fits on train, chooses the ridge weight on the balanced validation subset. It never reads the test part.
 
+The arrays are read through kws_arrays.load_checked() (x as its meta file records, built from the committed
+manifest; y as the label audit checked it). A judge is fitted into a new folder: a folder that already holds judge
+files is refused, so an earlier judge's weights are never overwritten or left beside a new record (the outside
+review of 3d5a564).
+
 Usage: python scripts/kws_judge_b.py --feats DIR --out DIR [--device cpu|cuda] [--gpu-frac F]
 """
 import argparse
-import hashlib
 import json
 import sys
 import os
@@ -19,6 +23,7 @@ import torch  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import conf  # noqa: E402  (every constant below comes from settings.json)
+import kws_arrays  # noqa: E402
 
 _J = conf.S["judge_b"]
 SEED = conf.S["data"]["seed"]
@@ -89,18 +94,21 @@ def select(Xtr, ytr, Xva, yva, nclass, lambdas=LAMBDAS, solver=SOLVER, log=print
     return best, rows, weights[best]
 
 
-def load_part(feats: pathlib.Path, part: str):
-    x, y = np.load(feats / f"{part}_x.npy"), np.load(feats / f"{part}_y.npy")
-    if x.dtype != np.uint8 or x.shape[1:] != (NMEL, NFRAMES) or len(x) != len(y):
+def load_part(feats: pathlib.Path, part: str, manifest=kws_arrays.MANIFEST, labels=kws_arrays.LABELS):
+    x, y = kws_arrays.load_checked(feats, part, manifest, labels, what="no judge was fitted")
+    if x.dtype != np.uint8 or x.shape[1:] != (NMEL, NFRAMES):
         raise SystemExit(f"{part}: bad arrays {x.shape} {x.dtype} {y.shape}")
-    sha = hashlib.sha256(x.tobytes()).hexdigest()
-    meta = feats / f"{part}_meta.json"
-    if meta.exists() and json.loads(meta.read_text(encoding="utf-8"))["x_sha256"] != sha:
-        raise SystemExit(f"{part}: x does not match its meta file")
-    return x, y, sha
+    return x, y, kws_arrays.sha_array(x)
 
 
-def run(feats, out, device="cpu", gpu_frac=conf.S["train"]["gpu_frac"], lambdas=LAMBDAS, solver=SOLVER, log=print):
+JUDGE_FILES = ("judge_b.json", "judge_b_W.npy", "judge_b_b.npy")
+
+
+def run(feats, out, device="cpu", gpu_frac=conf.S["train"]["gpu_frac"], lambdas=LAMBDAS, solver=SOLVER, log=print,
+        manifest=kws_arrays.MANIFEST, labels=kws_arrays.LABELS):
+    held = [n for n in JUDGE_FILES if (pathlib.Path(out) / n).exists()]
+    if held:
+        raise SystemExit(f"refused: the output folder already holds {held}; a judge is fitted into a new folder")
     if device == "cuda":
         check_lease()
         torch.cuda.set_per_process_memory_fraction(gpu_frac, 0)
@@ -110,7 +118,7 @@ def run(feats, out, device="cpu", gpu_frac=conf.S["train"]["gpu_frac"], lambdas=
     feats, out = pathlib.Path(feats), pathlib.Path(out)
     data = {}
     for part in ("train", "val"):
-        x, y, sha = load_part(feats, part)
+        x, y, sha = load_part(feats, part, manifest, labels)
         X = torch.from_numpy(x.reshape(len(x), NIN)).to(device).float().div_(255.0)
         data[part] = (X, torch.from_numpy(y).long().to(device), sha)
     Xtr, ytr, sha_tr = data["train"]
