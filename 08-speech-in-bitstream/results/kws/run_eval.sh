@@ -43,7 +43,7 @@ for r in "${runs[@]}"; do [ -f "$r" ] || { echo "missing: $r" >&2; exit 2; }; do
 tag="${graph}_seeds$(printf '%s' "$@")"
 mkdir -p results/kws/logs
 t0=$(date +%s)
-# kws_eval.py --preflight: reads no data, writes nothing; $1 = the part and the result file, then its own flags
+# kws_eval.py --preflight with the caller's --part, --out (and --open-test): reads no data, writes nothing
 preflight() {
   "$PY" scripts/kws_eval.py --preflight "$@" --feats "$K/feats" --runs "${runs[@]}" --judge "$K/judge" \
     --graph "$graph" --seeds "${seeds[@]}" 2>&1 | "$PY" scripts/conf.py scrub
