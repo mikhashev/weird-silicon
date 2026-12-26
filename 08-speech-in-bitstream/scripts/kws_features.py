@@ -196,6 +196,9 @@ def build_part(root, man, part, out, hashes_path=None, open_test=False, manifest
     if part in ("test", "test_full") and not open_test:
         raise SystemExit(f"refusing the {part} part: the test list is read once, in the final step (PREREG-kws section 4). "
                          "Pass --open-test only then.")
+    if part == "train" and not hashes_path:
+        raise SystemExit("refused: the training part needs --hashes (the hash list of kws_manifest.py), so every "
+                         "word clip is checked against it; nothing was read")
     root, out = pathlib.Path(root), pathlib.Path(out)
     items = part_items(root, man, part, hashes_path)
     noise = {}
@@ -237,7 +240,8 @@ def main():
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--part", required=True, choices=["train", "val", "test", "test_full"])
     ap.add_argument("--out", required=True)
-    ap.add_argument("--hashes", help="hash list written by kws_manifest.py; verifies the training word clips")
+    ap.add_argument("--hashes", help="hash list written by kws_manifest.py; verifies the training word clips "
+                                     "(required for --part train)")
     ap.add_argument("--open-test", action="store_true")
     a = ap.parse_args()
     raw = pathlib.Path(a.manifest).read_bytes()

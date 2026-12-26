@@ -8,10 +8,14 @@
 # test: the features of the test part and of the full testing list (kws_features.py), every one of their clips
 #       through FFmpeg's software decoder bit-exact against the simulator for each seed (section 6; the seeds run
 #       side by side, each with its share of the CPU threads), then kws_eval.py on the CPU (sections 7 and 8).
-#       Results in results/kws/test/; refused when that folder exists, so the test cannot be read twice by this
-#       script. A failed step says whether the statistics were computed. The NVDEC and Chrome samples of section 6
-#       are separate steps.
-# Both: the three seeds must differ, checked before anything is made (Zcode team chat 293).
+#       Results in results/kws/test/, claimed with one mkdir (atomic: of two runs started together only one goes
+#       on), so the test cannot be read twice by this script. A failed step says which of three states it left:
+#       result.json (the reading; never again), result.json.started without it (the statistics may have been
+#       computed: the team decides, no retry), or neither (nothing computed: move the folder aside, say so).
+#       The NVDEC and Chrome samples of section 6 are separate steps.
+# Both: the three seeds must differ, checked before anything is made (Zcode team chat 293); then kws_eval.py
+# --preflight checks every input that needs no data (checkpoints, their committed sha256, (B) and its convergence,
+# the manifest; for the test a folder identical to its commit) before anything is read or claimed.
 # Everything runs on the CPU (cpu_threads from local.json), so a model held on the card by DPC does not matter.
 # pipefail: a failing step fails its pipeline, and the `|| ...` after it says which step.
 # Console output passes through conf.py scrub; result files are scrubbed in place before they are committed.
@@ -39,15 +43,22 @@ for r in "${runs[@]}"; do [ -f "$r" ] || { echo "missing: $r" >&2; exit 2; }; do
 tag="${graph}_seeds$(printf '%s' "$@")"
 mkdir -p results/kws/logs
 t0=$(date +%s)
+# kws_eval.py --preflight: reads no data, writes nothing; $1 = the part and the result file, then its own flags
+preflight() {
+  "$PY" scripts/kws_eval.py --preflight "$@" --feats "$K/feats" --runs "${runs[@]}" --judge "$K/judge" \
+    --graph "$graph" --seeds "${seeds[@]}" 2>&1 | "$PY" scripts/conf.py scrub
+}
+seeds=("$@")
 
 if [ "$mode" = val ]; then
   rev="$(git rev-parse --short=7 HEAD)" \
     || { echo "refused: not a git checkout; the rehearsal record names its commit" >&2; exit 2; }
   base="results/kws/rehearsal/val_${tag}_${rev}"
   out="$base.json"
-  for f in "$base.json" "$base.out"; do   # before the pipe: tee would empty an existing log first (Zcode team chat 293)
+  for f in "$base.json" "$base.out" "$base.json.started"; do   # before the pipe: tee would empty an existing log
     [ ! -e "$f" ] || { echo "refused: $f exists; a rehearsal of this commit is recorded, nothing was changed" >&2; exit 2; }
   done
+  preflight --part val --out "$out" || { echo "refused: the preflight failed; nothing was read" >&2; exit 2; }
   mkdir -p results/kws/rehearsal
   "$PY" scripts/kws_eval.py --part val --device cpu --threads "$THREADS" --feats "$K/feats" --runs "${runs[@]}" \
     --judge "$K/judge" --out "$out" 2>&1 | "$PY" scripts/conf.py scrub | tee "$base.out" \
@@ -58,20 +69,28 @@ if [ "$mode" = val ]; then
 fi
 
 T=results/kws/test
-[ ! -e "$T" ] || { echo "refused: $T exists (a reading, or a failed attempt: see its files and the team chat);" \
+taken() { echo "refused: $T exists (a reading, or a failed attempt: see its files and the team chat);" \
   "this script does not run the test twice" >&2; exit 2; }
-# a failed step: say whether the statistics were computed, and how to try again (Zcode team chat 293)
+[ ! -e "$T" ] || taken
+# a failed step: say which state it left and what may follow (Zcode team chat 293, the outside review of f06a7a9)
 failed() {
   if [ -e "$T/result.json" ]; then
     echo "FAILED: $1. The statistics WERE computed ($T/result.json exists): this is the reading; do not run again."
+  elif [ -e "$T/result.json.started" ]; then
+    echo "FAILED: $1. The statistics were STARTED ($T/result.json.started exists) and no result was written: they" \
+      "may have been computed. Do not run again; the team decides what this attempt is (say so in the team chat)."
   else
-    echo "FAILED: $1. No statistics were computed (no $T/result.json). To try again: move $T aside by hand and" \
-      "say so in the team chat."
+    echo "FAILED: $1. No statistics were computed (no $T/result.json.started). To try again: move $T aside by" \
+      "hand and say so in the team chat."
   fi
   exit 1
 }
 ROOT="$("$PY" scripts/conf.py get data_root)"   # before the folder is made: a missing entry leaves nothing behind
-mkdir -p "$T"
+pre="$(preflight --part test --open-test --out "$T/result.json")" \
+  || { printf '%s\n' "$pre" >&2; echo "refused: the preflight failed; nothing of the test was read or made" >&2; exit 2; }
+printf '%s\n' "$pre"
+mkdir "$T" 2>/dev/null || taken     # the claim: one mkdir, no -p; of two runs started together only one gets here
+printf '%s\n' "$pre" > "$T/preflight.out"
 for part in test test_full; do
   "$PY" scripts/kws_features.py --root "$ROOT" --manifest results/kws/manifest.json --part "$part" --out "$K/feats" \
     --open-test 2>&1 | "$PY" scripts/conf.py scrub | tee "$T/features_$part.out" \

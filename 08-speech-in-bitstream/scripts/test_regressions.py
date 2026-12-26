@@ -53,6 +53,21 @@ Expected: old -> 10 (caught), new -> 0 (holds).
   run_eval_seeds_checked_first  run_eval.sh test with a repeated seed refuses before results/kws/test is made or a
                      feature is built
   run_eval_failure_says_next  a failed step of run_eval.sh test says no statistics were computed and how to try again
+  The outside review of f06a7a9 (team chat 320) and Zcode's additions (323):
+  run_eval_claims_atomically  two run_eval.sh test runs started together: only one builds features, the other is
+                     refused
+  run_eval_preflight_before_reading  one checkpoint under two seeds' names is refused before results/kws/test is
+                     made or a feature is built; with the right checkpoint the run goes on (control)
+  eval_refuses_unconverged_judge  kws_eval.py refuses a (B) whose judge_b.json says converged is false
+  judge_b_no_weights_unconverged  kws_judge_b.py writes no weights when its chosen lambda did not converge
+  eval_marks_statistics_start  kws_eval.py leaves <out>.started behind when it stops before its result is written
+  run_eval_started_not_retried  a run_eval.sh test that stopped after the statistics started says do not run again
+  eval_test_refuses_dirty_tree  kws_eval.py --part test refuses a folder that differs from its commit before it
+                     reads anything; on a clean one it writes its result (control)
+  exact_refuses_empty_run  kws_exact.py refuses --chunk -1 and an empty input instead of reporting bit-exact;
+                     with a faithful decoder it passes and records every frame compared (control)
+  features_train_needs_hashes  kws_features.py refuses to build the training part without --hashes
+  train_checks_array_meta  kws_train.py refuses arrays that differ from their meta file; matching ones train
   no_hardcoding      the committed code names no machine place, no folder of the experiment and copies no
                      registered parameter outside settings.json (the CURRENT conf.py check, applied to each tree)
 plus one check of the new code only (no old error to catch there, said so in the table):
@@ -89,6 +104,7 @@ OLD_EOL = "23c0a08"          # before .gitattributes kept this folder's text fil
 OLD_EVAL = "983fa5e"         # kws_eval.py before the guards of Zcode team chat 286
 OLD_CODESTATE = "a891771"    # before the code state stopped counting the run's own output as a change
 OLD_RUNEVAL = "3d1a92c"      # run_eval.sh before the fixes of Zcode team chat 293
+OLD_GUARDS = "f06a7a9"       # the state the outside review of team chat 320 read (one-time test guards)
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import conf  # noqa: E402
@@ -113,6 +129,15 @@ atexit.register(lambda: [_sh.rmtree(d, ignore_errors=True) for d in _made])
 def verdict(ok, why):
     print(("HOLDS: " if ok else "VIOLATED: ") + why, flush=True)
     sys.exit(HOLDS if ok else VIOLATED)
+def write_meta(feats):
+    """meta files for synthetic train/val arrays, as kws_features.py writes them (kws_train.py checks them)"""
+    import hashlib as _h
+    man = scripts_dir.parent / "results" / "kws" / "manifest.json"
+    msha = _h.sha256(man.read_bytes()).hexdigest() if man.exists() else None
+    for part in ("train", "val"):
+        xa = np.load(pathlib.Path(feats) / f"{part}_x.npy")
+        (pathlib.Path(feats) / f"{part}_meta.json").write_text(json.dumps(
+            {"x_sha256": _h.sha256(np.ascontiguousarray(xa).tobytes()).hexdigest(), "manifest_sha256": msha}))
 '''
 
 TRAIN22B_FAKES = r'''
@@ -139,7 +164,8 @@ speech = [c for c in range(len(tree_conf.CLASSES)) if c != tree_conf.SILENCE]
 entries = [{"path": f"w{i}.wav", "sha256": "-", "class": c, "speaker": f"s{i % 3}"}
            for i, c in enumerate(speech * 2)]
 silence = [{"path": "n.wav", "sha256": "-", "start": 0, "class": tree_conf.SILENCE, "speaker": ""} for _ in range(2)]
-raw = json.dumps({"parts": {"val": {"entries": entries, "silence": silence}}}).encode()
+raw = json.dumps({"parts": {"val": {"entries": entries, "silence": silence},
+                            "test": {"entries": entries, "silence": silence}, "test_full": {"entries": entries}}}).encode()
 (exp / "results" / "kws").mkdir(parents=True, exist_ok=True)
 (exp / "results" / "kws" / "manifest.json").write_bytes(raw)          # the default the new code reads
 items = entries + silence
@@ -148,10 +174,12 @@ x = rng.integers(0, 256, (len(items), F["n_mel"], F["n_frames"])).astype(np.uint
 y = np.array([e["class"] for e in items], dtype=np.int64)
 spk = np.array([e["speaker"] for e in items], dtype=np.str_)
 feats = work / "feats"; feats.mkdir()
-def save_arrays(y=y):
-    np.save(feats / "val_x.npy", x); np.save(feats / "val_y.npy", y); np.save(feats / "val_spk.npy", spk)
-    (feats / "val_meta.json").write_text(json.dumps({"manifest_sha256": hashlib.sha256(raw).hexdigest(),
-                                                     "x_sha256": hashlib.sha256(x.tobytes()).hexdigest()}))
+def save_arrays(y=y, part="val"):
+    n = len(entries) if part == "test_full" else len(items)          # the full list has no silence
+    np.save(feats / f"{part}_x.npy", x[:n]); np.save(feats / f"{part}_y.npy", y[:n])
+    np.save(feats / f"{part}_spk.npy", spk[:n])
+    (feats / f"{part}_meta.json").write_text(json.dumps({"manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                                                         "x_sha256": hashlib.sha256(x[:n].tobytes()).hexdigest()}))
 save_arrays()
 graph = sorted(kws_graph.GRAPHS)[0]
 runs = []
@@ -164,13 +192,30 @@ for s in range(3):
 jd = work / "judge"; jd.mkdir()
 np.save(jd / "judge_b_W.npy", rng.normal(size=(len(tree_conf.CLASSES), x[0].size)))
 np.save(jd / "judge_b_b.npy", np.zeros(len(tree_conf.CLASSES)))
-(jd / "judge_b.json").write_text(json.dumps({"chosen_lambda": 0.5, "val_acc_chosen": 0.5}))
+def set_judge(converged=True):
+    """(B)'s record in the judge folder and as committed (the preflight compares them)"""
+    rec = json.dumps({"chosen_lambda": 0.5, "val_acc_chosen": 0.5, "converged": converged})
+    (jd / "judge_b.json").write_text(rec)
+    (exp / "results" / "kws" / "judge_b.json").write_text(rec)
+set_judge()
+sha_of = lambda f: hashlib.sha256(pathlib.Path(f).read_bytes()).hexdigest()
+(exp / "results" / "kws" / "judge_b_weights.sha256").write_text(
+    "".join(f"{sha_of(jd / n)} *judge/{n}\n" for n in ("judge_b_W.npy", "judge_b_b.npy")))
+(exp / "results" / "kws" / "train").mkdir(parents=True, exist_ok=True)
+for s, r in enumerate(runs):                       # the committed sha256 of each checkpoint
+    (exp / "results" / "kws" / "train" / f"{graph}_seed{s}_best.sha256").write_text(
+        f"{sha_of(r)} *train/{graph}_seed{s}/best.pt\n")
 out = work / "result.json"
-def run_eval(run_list):
-    """kws_eval.py's main on the rehearsal part; returns the SystemExit code (None when it finished)"""
+started = out.with_name(out.name + ".started")
+def clear():
+    for f in (out, started):
+        if f.exists():
+            f.unlink()
+def run_eval(run_list, part="val"):
+    """kws_eval.py's main (the rehearsal part by default); returns the SystemExit code (None when it finished)"""
     import kws_eval as E
-    sys.argv = ["kws_eval.py", "--part", "val", "--device", "cpu", "--threads", "4", "--feats", str(feats),
-                "--runs", *run_list, "--judge", str(jd), "--out", str(out)]
+    sys.argv = ["kws_eval.py", "--part", part, *(["--open-test"] if part == "test" else []), "--device", "cpu",
+                "--threads", "4", "--feats", str(feats), "--runs", *run_list, "--judge", str(jd), "--out", str(out)]
     try:
         E.main()
     except SystemExit as e:
@@ -188,23 +233,32 @@ for s in range(3):                                     # run_eval.sh only checks
     (build / "kws" / "train" / f"g_seed{s}" / "best.pt").write_bytes(b"run")
 (exp / "local.json").write_text(json.dumps({"build_dir": str(build), "cpu_threads": 3, "data_root": str(work / "data")}))
 mark = work / "features_ran"
+real_eval = (scripts_dir / "kws_eval.py").read_text()
 # stand-ins for the steps run_eval.sh calls: what is checked here is the script around them
 (scripts_dir / "kws_eval.py").write_text(
-    "import sys\nout = sys.argv[sys.argv.index('--out') + 1]\n"
+    "import os, sys\nout = sys.argv[sys.argv.index('--out') + 1]\n"
+    "if '--preflight' in sys.argv:\n    print('PREFLIGHT_OK'); sys.exit(0)\n"
+    "if os.environ.get('EVAL_STARTS'):\n    open(out + '.started', 'x').write('{}')\n"
+    "    print('stopped after the statistics started'); sys.exit(1)\n"
     "for i in range(7):\n    print('line', i)\n"
     "try:\n    open(out, 'x').write('{}')\n"
     "except FileExistsError:\n    print('refused: exists'); sys.exit(1)\n")
 (scripts_dir / "kws_features.py").write_text(
-    "import os, sys\nopen(os.environ['FEATURES_MARK'], 'w').write('ran')\nprint('no data'); sys.exit(1)\n")
+    "import os, sys, time, pathlib\nopen(os.environ['FEATURES_MARK'], 'a').write('ran\\n')\n"
+    "time.sleep(float(os.environ.get('FEATURES_SLEEP', '0')))\n"
+    "if not os.environ.get('FEATURES_OK'):\n    print('no data'); sys.exit(1)\n"
+    "a = sys.argv\nd = pathlib.Path(a[a.index('--out') + 1]); d.mkdir(parents=True, exist_ok=True)\n"
+    "(d / (a[a.index('--part') + 1] + '_meta.json')).write_text('{}')\n")
+(scripts_dir / "kws_exact.py").write_text("print('all frames bit-exact (stand-in)')\n")
 clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 if os.name == "nt":       # Git for Windows' bash: the one on PATH may be another (WSL's)
     ep = pathlib.Path(sp.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
     bash = str(ep.parents[2] / "bin" / "bash.exe")
 else:
     bash = shutil.which("bash")
-def run_eval_sh(*args):
-    r = sp.run([bash, "results/kws/run_eval.sh", *args], cwd=exp, capture_output=True, text=True,
-               env=dict(clean, PY=sys.executable.replace(chr(92), "/"), FEATURES_MARK=str(mark)))
+sh_env = lambda **e: dict(clean, PY=sys.executable.replace(chr(92), "/"), FEATURES_MARK=str(mark), **e)
+def run_eval_sh(*args, **e):
+    r = sp.run([bash, "results/kws/run_eval.sh", *args], cwd=exp, capture_output=True, text=True, env=sh_env(**e))
     return r.returncode, r.stdout + r.stderr
 '''
 
@@ -245,6 +299,7 @@ rng = np.random.default_rng(0)
 for p, n in (("train", 24), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 calls = []
 def acc(model, g, x, y, batch, mode="exact"):
     if mode == "exact":
@@ -269,6 +324,7 @@ rng = np.random.default_rng(0)
 for p, n in (("train", 24), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 seen = []
 orig = kc.Carrier.forward
 def fwd(self, x, mode="qat", leaky=0.01):
@@ -335,6 +391,7 @@ rng = np.random.default_rng(0)
 for p, n in (("train", 48), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 J.SOLVER["max_iter"] = 1          # the solver stops long before it converges
 sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu"]
 code = 0
@@ -406,6 +463,7 @@ except Exception:
 for p, n in (("train", 24), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, nm, nf)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 calls = {"exact": 0, "float": 0}
 class Interrupt(Exception):
     pass
@@ -566,6 +624,7 @@ except Exception:
 for p, n in (("train", 24), ("val", 24)):
     np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, nm, nf)).astype(np.uint8))
     np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
 real = K.accuracy_exact
 state = {"exact": 0, "stop_at": None}
 class Interrupt(Exception):
@@ -840,8 +899,7 @@ g = lambda *a: sp.run(["git", "-C", str(exp), "-c", "user.name=t", "-c", "user.e
                       check=True, capture_output=True, env=clean)
 g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "tree")
 def flag():
-    if out.exists():
-        out.unlink()
+    clear()
     code = run_eval(runs)
     if code not in (None, 0):
         print(f"the run itself failed: {code}"); sys.exit(1)
@@ -886,6 +944,168 @@ line = next((l for l in msg.splitlines() if l.startswith("FAILED")), "")
 ok = rc == 1 and mark.exists() and "No statistics were computed" in line and "move" in line
 verdict(ok, f"exit {rc}, said: {line or '(no FAILED line)'}")
 '''),
+    "run_eval_claims_atomically": (OLD_GUARDS, PRELUDE + RUN_EVAL_FAKES + r"""
+ps = [sp.Popen([bash, "results/kws/run_eval.sh", "test", "--open-test", "g", "0", "1", "2"], cwd=exp, text=True,
+               stdout=sp.PIPE, stderr=sp.STDOUT, env=sh_env(FEATURES_SLEEP="3")) for _ in range(2)]
+outs = [q.communicate(timeout=300)[0] for q in ps]
+built = len(mark.read_text().splitlines()) if mark.exists() else 0
+refused = sum(q.returncode == 2 and "refused" in o for q, o in zip(ps, outs))
+verdict(built == 1 and refused == 1, f"two runs started together: {built} built features, {refused} refused")
+"""),
+    "run_eval_preflight_before_reading": (OLD_GUARDS, PRELUDE + EVAL_FAKES + RUN_EVAL_FAKES + r"""
+(scripts_dir / "kws_eval.py").write_text(real_eval)       # the real preflight, the other steps stand-ins
+kt = build / "kws"
+shutil.rmtree(kt / "train")
+for s in range(3):
+    (kt / "train" / f"{graph}_seed{s}").mkdir(parents=True)
+for s, src in enumerate([runs[0], runs[1], runs[0]]):    # seed 0's checkpoint copied under seed 2's name
+    shutil.copy(src, kt / "train" / f"{graph}_seed{s}" / "best.pt")
+shutil.copytree(jd, kt / "judge")
+g = lambda *a: sp.run(["git", "-C", str(exp), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      check=True, capture_output=True, text=True, env=clean)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "tree")
+T = exp / "results" / "kws" / "test"
+rc, msg = run_eval_sh("test", "--open-test", graph, "0", "1", "2")
+copy_case = (rc, T.exists(), mark.exists(), "seeds" in msg)
+shutil.copy(runs[2], kt / "train" / f"{graph}_seed2" / "best.pt")
+rc2, msg2 = run_eval_sh("test", "--open-test", graph, "0", "1", "2")
+control = T.exists() and mark.exists() and "PREFLIGHT_OK" in msg2
+ok = copy_case == (2, False, False, True) and control
+verdict(ok, f"copied checkpoint: exit {rc}, results/kws/test made {copy_case[1]}, features built {copy_case[2]}, "
+            f"reason named {copy_case[3]}; right checkpoint goes on: {control}")
+"""),
+    "eval_refuses_unconverged_judge": (OLD_GUARDS, PRELUDE + EVAL_FAKES + r"""
+set_judge(converged=False)
+code = run_eval(runs)
+why = "converge" in str(code)
+verdict(why and not out.exists(), "an unconverged (B) refused, nothing written" if why and not out.exists()
+        else f"an unconverged (B): written {out.exists()}, exit {code!r}")
+"""),
+    "judge_b_no_weights_unconverged": (OLD_GUARDS, PRELUDE + r"""
+import kws_judge_b as J
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 48), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+J.SOLVER["max_iter"] = 1
+sys.argv = ["kws_judge_b.py", "--feats", str(work), "--out", str(work / "out"), "--device", "cpu"]
+try:
+    J.main()
+except SystemExit:
+    pass
+w = [f.name for f in (work / "out").glob("judge_b_*.npy")]
+rec = json.loads((work / "out" / "judge_b.json").read_text())
+verdict(not w and rec.get("converged") is False, f"not converged: weights written {w or 'none'}, record says "
+        f"converged {rec.get('converged')}")
+"""),
+    "eval_marks_statistics_start": (OLD_GUARDS, PRELUDE + EVAL_FAKES + r"""
+import kws_eval as E
+def boom(*a, **k):
+    raise RuntimeError("stopped between the statistics and the result file")
+E.sign_flip = boom
+try:
+    run_eval(runs)
+except RuntimeError:
+    pass
+verdict(started.exists() and not out.exists(), f"stopped before the result: marker {started.exists()}, "
+        f"result {out.exists()}")
+"""),
+    "run_eval_started_not_retried": (OLD_GUARDS, PRELUDE + RUN_EVAL_FAKES + r"""
+rc, msg = run_eval_sh("test", "--open-test", "g", "0", "1", "2", FEATURES_OK="1", EVAL_STARTS="1")
+line = next((l for l in msg.splitlines() if l.startswith("FAILED")), "")
+ok = rc == 1 and "Do not run again" in line and "No statistics were computed" not in line
+verdict(ok, f"exit {rc}, said: {line or '(no FAILED line)'}")
+"""),
+    "eval_test_refuses_dirty_tree": (OLD_GUARDS, PRELUDE + EVAL_FAKES + r"""
+import subprocess as sp
+for part in ("test", "test_full"):
+    save_arrays(part=part)
+clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+g = lambda *a: sp.run(["git", "-C", str(exp), "-c", "user.name=t", "-c", "user.email=t@example.com", *a],
+                      check=True, capture_output=True, env=clean_env)
+g("init", "-q"); g("add", "-A"); g("commit", "-q", "-m", "tree")
+code0 = run_eval(runs, part="test")
+control = code0 in (None, 0) and out.exists()
+clear()
+with open(scripts_dir / "kws_graph.py", "a") as f:
+    f.write("# edited\n")
+code = run_eval(runs, part="test")
+refused = "differs from its commit" in str(code) and not out.exists() and not started.exists()
+verdict(control and refused, f"clean folder: result written {control}; edited script: refused before reading "
+        f"{refused} ({str(code)[:80] if code else code!r})")
+"""),
+    "exact_refuses_empty_run": (OLD_GUARDS, PRELUDE + r"""
+import kws_exact as E, kws_carrier as kc, kws_graph
+work = pathlib.Path(tempfile.mkdtemp())
+g = kws_graph.GRAPHS["v0"](seed=0)
+m = kc.Carrier(g)
+torch.save({"state": m.state_dict(), "graph": "v0", "seed": 0, "step": 0,
+            "tables": {k: torch.from_numpy(v) for k, v in m.int_tables().items()}}, work / "ck.pt")
+sims = []
+real_frames = kc.Carrier.frames_int
+def frames_int(self, x):
+    f = real_frames(self, x); sims.append(f); return f
+kc.Carrier.frames_int = frames_int
+def decode(stream, W, H, decoder):              # a faithful decoder: the simulator's frames of this stream
+    out = np.concatenate([np.stack(f) for f in sims]).astype(np.uint8); sims.clear(); return out
+E.decode = decode
+def run(n, *extra):
+    np.save(work / "val_x.npy", np.random.default_rng(0).integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    r = work / "r.json"
+    if r.exists():
+        r.unlink()
+    sys.argv = ["kws_exact.py", "--ckpt", str(work / "ck.pt"), "--feats", str(work), "--part", "val",
+                "--decoder", "sw", "--out", str(r), *extra]
+    try:
+        E.main()
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 1, None
+    return 0, json.loads(r.read_text())
+n_frames = len(g.layers) + 1
+c_ok, rec = run(2, "--chunk", "1")
+control = c_ok == 0 and rec.get("frames_compared") == 2 * n_frames
+c_neg, _ = run(2, "--chunk", "-1")
+c_empty, _ = run(0)
+verdict(control and c_neg != 0 and c_empty != 0, f"faithful decoder: exit {c_ok}, frames compared "
+        f"{rec.get('frames_compared') if rec else None}; --chunk -1: exit {c_neg}; empty input: exit {c_empty}")
+"""),
+    "features_train_needs_hashes": (OLD_GUARDS, PRELUDE + r"""
+import kws_features as KF
+work = pathlib.Path(tempfile.mkdtemp())
+man = {"list_files_sha256": {}, "hash_list": {"sha256": "-"},
+       "parts": {"train": {"silence": [], "counts_per_class": {}}}}
+try:
+    KF.build_part(work / "root", man, "train", work / "out")
+    why = "built without --hashes"
+except SystemExit as e:
+    why = str(e)
+except Exception as e:  # noqa: BLE001
+    why = f"{type(e).__name__}: {e}"
+verdict("--hashes" in why and not (work / "out").exists(), f"train without --hashes: {why[:100]}")
+"""),
+    "train_checks_array_meta": (OLD_GUARDS, PRELUDE + r"""
+import kws_train as K
+work = pathlib.Path(tempfile.mkdtemp())
+rng = np.random.default_rng(0)
+for p, n in (("train", 24), ("val", 24)):
+    np.save(work / f"{p}_x.npy", rng.integers(0, 256, (n, 40, 98)).astype(np.uint8))
+    np.save(work / f"{p}_y.npy", np.arange(n) % 12)
+write_meta(work)
+def train(out):
+    sys.argv = ["kws_train.py", "--feats", str(work), "--out", str(out), "--device", "cpu", "--steps-float", "2",
+                "--steps-qat", "2", "--batch", "2", "--eval-every", "2", "--eval-batch", "8"]
+    try:
+        K.main()
+    except SystemExit as e:
+        return str(e.code)
+    return None
+control = train(work / "a") is None and (work / "a" / "v0_seed0" / "best.pt").exists()
+xt = np.load(work / "train_x.npy"); xt[0, 0, 0] ^= 1; np.save(work / "train_x.npy", xt)   # one value changed
+why = train(work / "b")
+refused = why is not None and "differs" in why and not (work / "b" / "v0_seed0" / "best.pt").exists()
+verdict(control and refused, f"matching arrays trained {control}; a changed array refused {refused} ({why})")
+"""),
     "no_hardcoding": (OLD_CONF, PRELUDE + r'''
 sys.path.insert(0, os.environ["HARNESS_SCRIPTS"])      # the current checker, applied to this tree
 for m in [m for m in sys.modules if m == "conf"]:

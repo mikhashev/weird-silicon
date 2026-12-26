@@ -7,6 +7,8 @@ B-frames (the receiver builds the stream; a new IDR resets the DPB, team chat 69
   cuda   NVDEC through -hwaccel cuda -threads 4, accepted only when the log shows it ran on the GPU (no silent
          CPU fallback, team chat 148)
 The GPU decoders refuse when the card lease (local.json: card_lease) says the card is held. The test parts need --open-test.
+A run that compared fewer frames than clips x frames per clip is a failure, not a pass: --chunk must be positive,
+the input non-empty, and the report gives the decoder runs and the frames compared (the outside review of f06a7a9).
 
 Usage: python scripts/kws_exact.py --ckpt RUN/best.pt --feats DIR --part val --decoder sw [--limit N] --out FILE
 """
@@ -67,6 +69,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--open-test", action="store_true")
     a = ap.parse_args()
+    if a.chunk <= 0 or a.limit < 0:
+        raise SystemExit(f"refused: --chunk must be positive and --limit not negative (got {a.chunk}, {a.limit})")
     if a.part.startswith("test") and not a.open_test:
         raise SystemExit("refused: the test part is read once, in the final step; pass --open-test")
     if a.decoder != "sw":
@@ -86,8 +90,11 @@ def main():
     x = np.load(pathlib.Path(a.feats) / f"{a.part}_x.npy")
     if a.limit:
         x = x[:a.limit]
+    if len(x) == 0:
+        raise SystemExit(f"refused: no clips in {a.part}_x.npy; nothing was compared")
     n_frames = len(g.layers) + 1
     bad = []
+    streams = compared = 0
     for i in range(0, len(x), a.chunk):
         xb = torch.from_numpy(x[i:i + a.chunk])
         canv = kc.input_canvas(g, xb)
@@ -98,18 +105,26 @@ def main():
             stream += kc.idr_bytes(c) + bframes
             sims.append(model.frames_int(canv[j:j + 1]))
         dec = decode(bytes(stream), g.W, g.H, a.decoder)
+        streams += 1
         if dec.shape[0] != len(xb) * n_frames:
             raise RuntimeError(f"{dec.shape[0]} frames decoded, {len(xb) * n_frames} expected")
         for j, sim in enumerate(sims):
-            for f in range(n_frames):
-                if not np.array_equal(dec[j * n_frames + f], sim[f]):
-                    bad.append({"clip": i + j, "frame": f})
-                    break
+            first = None
+            for f in range(n_frames):         # every frame is compared, also after a mismatch
+                compared += 1
+                if first is None and not np.array_equal(dec[j * n_frames + f], sim[f]):
+                    first = f
+            if first is not None:
+                bad.append({"clip": i + j, "frame": first})
         print(f"{min(i + a.chunk, len(x))}/{len(x)} clips, mismatching clips so far {len(bad)}", flush=True)
+    if compared != len(x) * n_frames:
+        raise SystemExit(f"refused: {compared} frames compared, {len(x)} clips x {n_frames} expected; not a check")
     res = {"ckpt": a.ckpt, "part": a.part, "decoder": a.decoder, "clips": len(x), "frames_per_clip": n_frames,
+           "decoder_runs": streams, "frames_compared": compared,
            "mismatching_clips": len(bad), "first_mismatches": bad[:20], "bframes_bytes": len(bframes)}
     pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
-    print(f"{a.decoder}: {len(x) - len(bad)}/{len(x)} clips bit-exact on all {n_frames} frames")
+    print(f"{a.decoder}: {len(x) - len(bad)}/{len(x)} clips bit-exact on all {n_frames} frames "
+          f"({streams} decoder runs, {compared} frames compared)")
     if bad:
         sys.exit(1)
 

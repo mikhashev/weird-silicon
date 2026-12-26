@@ -129,11 +129,12 @@ def run(feats, out, device="cpu", gpu_frac=conf.S["train"]["gpu_frac"], lambdas=
            "solver": solver, "seed": SEED, "device": device, "torch": torch.__version__,
            "train_count": len(ytr), "val_count": len(yva), "train_x_sha256": sha_tr, "val_x_sha256": sha_va}
     out.mkdir(parents=True, exist_ok=True)
-    np.save(out / "judge_b_W.npy", W)
-    np.save(out / "judge_b_b.npy", b)
+    if converged:      # an unfinished judge leaves no weights behind (the outside review of f06a7a9)
+        np.save(out / "judge_b_W.npy", W)
+        np.save(out / "judge_b_b.npy", b)
     (out / "judge_b.json").write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
     log(f"chosen lambda {res['chosen_lambda']:.3g}: val {100 * res['val_accuracy']:.2f} %, {NPARAM} parameters"
-        + ("" if converged else " -- NOT CONVERGED (hit max_iter): not a usable judge"))
+        + ("" if converged else " -- NOT CONVERGED (hit max_iter): not a usable judge, no weights written"))
     return res
 
 

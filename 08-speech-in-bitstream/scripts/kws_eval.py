@@ -29,7 +29,16 @@ records the sha256 of every input (the three best.pt, (B)'s files, the arrays, t
 device, the thread count and the commit of the code, with whether the folder differs from it (untracked files
 in results/ do not count: they are the run's own output).
 
+Preflight (the outside review of f06a7a9): everything that can be checked without the data is checked before any
+part is read, by --preflight (run_eval.sh calls it before it claims results/kws/test) and again at the start of
+the reading: each checkpoint's graph, seed and tables, its sha256 against the committed train/<graph>_seed<N>_best.sha256,
+the graph and seeds asked for; (B)'s three files, converged=true, its weights against the committed
+judge_b_weights.sha256 and its record against the committed judge_b.json; the manifest and its parts; for the test,
+a folder identical to its commit. Before the arrays are read the script creates <out>.started (exclusive): from then
+on a run that stops without its result is a run that may have computed the statistics, and is not repeated.
+
 Usage: python scripts/kws_eval.py --feats DIR --runs R0/best.pt R1/best.pt R2/best.pt --judge DIR --out FILE --open-test
+       python scripts/kws_eval.py --preflight ... (the same arguments; reads no data, writes nothing)
        python scripts/kws_eval.py --part val --device cpu --feats DIR --runs ... --judge DIR --out FILE   (rehearsal)
 """
 from __future__ import annotations
@@ -41,6 +50,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 
 import numpy as np
 import torch
@@ -81,6 +91,88 @@ def code_state():
         return {"commit": head, "experiment_folder_differs_from_commit": dirty}
     except (OSError, subprocess.CalledProcessError):
         return {"commit": None, "experiment_folder_differs_from_commit": None}
+
+
+def started_marker(out) -> pathlib.Path:
+    """created before the arrays are read: its presence without the result means the statistics may exist"""
+    out = pathlib.Path(out)
+    return out.with_name(out.name + ".started")
+
+
+def committed_sha(path) -> dict:
+    """{file name: sha256} from a committed sha256sum file ("<hex> *<path>" per line)"""
+    got = {}
+    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            h, f = line.split(maxsplit=1)
+            got[pathlib.PurePosixPath(f.lstrip("*")).name] = h
+    return got
+
+
+def preflight(a, rehearsal):
+    """every check that needs no data; returns the loaded checkpoints, or refuses with every reason at once"""
+    bad = []
+    for p in (pathlib.Path(a.out), started_marker(a.out)):
+        if p.exists():
+            bad.append(f"{p} exists; the reading is written once and never overwritten")
+    cks = []
+    for r in a.runs:
+        try:
+            cks.append(torch.load(r, map_location="cpu"))
+        except Exception as e:  # noqa: BLE001  (a missing or broken file is a refusal, not a traceback)
+            bad.append(f"{r}: {type(e).__name__}")
+    if len(cks) == len(a.runs):
+        graphs, seeds = {ck["graph"] for ck in cks}, [ck["seed"] for ck in cks]
+        if len(graphs) != 1 or len(set(seeds)) != len(seeds):
+            bad.append(f"the runs must be different seeds of one graph (graphs {sorted(graphs)}, seeds {seeds})")
+        if a.graph is not None and (graphs != {a.graph} or seeds != a.seeds):
+            bad.append(f"asked for graph {a.graph} seeds {a.seeds}, the checkpoints hold {sorted(graphs)} {seeds}")
+        for r, ck in zip(a.runs, cks):
+            rec = conf.results_dir("kws", "train", f"{ck['graph']}_seed{ck['seed']}_best.sha256")
+            if not rec.exists():
+                bad.append(f"{r}: no committed sha256 for {ck['graph']} seed {ck['seed']}")
+            elif sha256_file(r) not in committed_sha(rec).values():
+                bad.append(f"{r}: its sha256 is not the committed one of {ck['graph']} seed {ck['seed']}")
+            try:
+                model = kc.Carrier(kws_graph.GRAPHS[ck["graph"]](seed=ck["seed"]))
+                model.load_state_dict(ck["state"])
+                if any(not np.array_equal(v, ck["tables"][k].cpu().numpy()) for k, v in model.int_tables().items()):
+                    bad.append(f"{r}: its tables differ from its weights")
+            except Exception as e:  # noqa: BLE001
+                bad.append(f"{r}: does not load as its graph ({type(e).__name__})")
+    jd = pathlib.Path(a.judge)
+    jfiles = [jd / n for n in ("judge_b_W.npy", "judge_b_b.npy", "judge_b.json")]
+    missing = [f.name for f in jfiles if not f.exists()]
+    if missing:
+        bad.append(f"(B): missing {', '.join(missing)}")
+    else:
+        jmeta = json.loads(jfiles[2].read_text(encoding="utf-8"))
+        if jmeta.get("converged") is not True:
+            bad.append("(B) did not converge (judge_b.json: converged is not true): not a usable judge")
+        rec = conf.results_dir("kws", "judge_b_weights.sha256")
+        want = committed_sha(rec) if rec.exists() else {}
+        for f in jfiles[:2]:
+            if want.get(f.name) != sha256_file(f):
+                bad.append(f"(B): {f.name} is not the committed one (judge_b_weights.sha256)")
+        rec = conf.results_dir("kws", "judge_b.json")
+        if not rec.exists() or json.loads(rec.read_text(encoding="utf-8")) != jmeta:
+            bad.append("(B): judge_b.json differs from the committed record")
+    try:
+        man = json.loads(pathlib.Path(a.manifest).read_bytes())
+        need = ["val"] if rehearsal else ["test", "test_full"]
+        if [p for p in need if p not in man.get("parts", {})]:
+            bad.append(f"the manifest lacks the parts {need}")
+    except (OSError, ValueError) as e:
+        bad.append(f"the manifest does not read ({type(e).__name__})")
+    if not rehearsal:
+        cs = code_state()
+        if cs["commit"] is None:
+            bad.append("not a git checkout: the reading names its commit")
+        elif cs["experiment_folder_differs_from_commit"]:
+            bad.append("the experiment folder differs from its commit: commit first")
+    if bad:
+        raise SystemExit("refused before reading any data: " + "; ".join(bad) + "; nothing was computed")
+    return cks
 
 
 def load_part(fd, name, man, man_sha):
@@ -172,19 +264,22 @@ def main():
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     ap.add_argument("--open-test", action="store_true")
     ap.add_argument("--threads", type=int, help="CPU threads with --device cpu (default: local.json cpu_threads)")
+    ap.add_argument("--preflight", action="store_true", help="only the checks that need no data; reads none")
+    ap.add_argument("--graph", help="the graph asked for: the checkpoints must hold it")
+    ap.add_argument("--seeds", type=int, nargs=3, help="the seeds asked for, in the order of --runs")
     a = ap.parse_args()
     rehearsal = a.part == "val"
     if rehearsal and a.open_test:
         raise SystemExit("refused: --open-test with --part val; the rehearsal never reads the test part")
     if not rehearsal and not a.open_test:
         raise SystemExit("refused: this reads the test part, once, in the final step; pass --open-test")
-    if pathlib.Path(a.out).exists():
-        raise SystemExit(f"refused: {a.out} exists; the reading is written once and never overwritten")
-    cks = [torch.load(r, map_location="cpu") for r in a.runs]
-    graphs, seeds = {ck["graph"] for ck in cks}, [ck["seed"] for ck in cks]
-    if len(graphs) != 1 or len(set(seeds)) != len(seeds):
-        raise SystemExit(f"refused: the runs must be different seeds of one graph (graphs {sorted(graphs)}, "
-                         f"seeds {seeds}); nothing was computed")
+    if (a.graph is None) != (a.seeds is None):
+        raise SystemExit("refused: --graph and --seeds go together")
+    cks = preflight(a, rehearsal)
+    if a.preflight:
+        print(f"PREFLIGHT_OK: {cks[0]['graph']} seeds {[ck['seed'] for ck in cks]}, (B) converged, inputs as "
+              f"committed; no data was read")
+        return
     if a.device == "cpu":
         torch.set_num_threads(a.threads or int(conf.local("cpu_threads")))
     if a.device == "cuda":
@@ -193,6 +288,8 @@ def main():
             raise SystemExit(f"refused: the GPU card is held ({holder}); nothing was run")
         torch.cuda.set_per_process_memory_fraction(conf.S["train"]["gpu_frac"], 0)
     dev = torch.device(a.device)
+    with open(started_marker(a.out), "x", encoding="utf-8") as f:   # from here on the statistics may exist
+        f.write(json.dumps({"part": a.part, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
     fd = pathlib.Path(a.feats)
     part, full = (a.part, a.part) if rehearsal else ("test", "test_full")
     man_raw = pathlib.Path(a.manifest).read_bytes()

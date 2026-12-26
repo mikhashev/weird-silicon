@@ -121,3 +121,27 @@ By the rule **v0 is chosen**; the next step is two more seeds of v0 (seeds 1 and
 - **After the test, a sample of test clips on NVDEC and in Chrome**, as section 6 says. It compares decoded frames with the simulator only; no label and no statistic is read, so it is not a second reading of the result. The Chrome page for these streams does not exist yet; it is written and reviewed before that step. A mismatch there does not change the test's outcome; it is reported beside it, with the arbiter's decision.
 
 **9. 2026-12-26, NVDEC before the test through `-hwaccel cuda` (Mike team chat 316, Anti 315).** The `h264_cuvid -fps_mode passthrough` path of dated note 8 stopped before comparing a frame, twice: with 64 clips a stream, and with one clip (33 frames) a stream, ffmpeg's rawvideo muxer printed "non monotonically increasing dts" (at frame 22 of the first clip in the second attempt), and `kws_exact.py` stops on any decoder message by design. No frame was compared, so nothing is known about the hardware from them; the logs are in `results/kws/nvdec_val/` (the first attempt in `attempt1_chunk64/`). The earlier NVDEC checks (step 3.0, 3.0b) used 2-frame streams, so they did not cover this. Section 6 allows the other path, `-hwaccel cuda`, only when the log confirms it ran on the GPU; `kws_exact.py --decoder cuda` already has that gate. The NVDEC sample before the test is run that way, with the code of `1829a3e` unchanged, on the same 100 validation clips and the three kept checkpoints; the rule of note 8 holds (a mismatch stops the plan before the test). The `h264_cuvid` path is not fixed now; the samples after the test use the path that passes here.
+
+**10. 2026-12-27, the guards of the one reading, after the outside review of `f06a7a9` (team chat 320; Anti 322, Zcode 323; Mike 325, option A).** The outside review found the statistics as planned (silence left out, speakers weighted equally, three seeds averaged, a tie wrong for the network) and six holes in the guards; Anti and Zcode reproduced all six by execution. Fixed, each with a regression check that fails on `f06a7a9` and passes on the fix (`scripts/test_regressions.py`):
+- `run_eval.sh test` claims `results/kws/test` with one `mkdir` (no `-p`): of two runs started together only one goes on.
+- `kws_eval.py --preflight`, run before the folder is claimed and again at the start of the reading, checks every input that needs no data: each checkpoint's graph, seed and tables and its sha256 against `results/kws/train/<graph>_seed<N>_best.sha256`, the graph and seeds asked for, (B)'s three files, `converged: true`, its weights against `judge_b_weights.sha256` and its record against `judge_b.json`, the manifest, and for the test a folder identical to its commit.
+- `kws_judge_b.py` writes no weights when it did not converge; `kws_eval.py` refuses such a judge.
+- `kws_eval.py` creates `<result>.started` before it reads the arrays. `run_eval.sh` reports three states: a result (the reading, never again), the marker without a result (the statistics may exist: the team decides, no retry), neither (nothing computed: the folder is moved aside by hand and the team told).
+- `kws_exact.py` refuses a non-positive `--chunk` and an empty input, compares every frame, records the decoder runs and frames compared, and fails when fewer than clips × frames were compared.
+- `kws_features.py` refuses the training part without `--hashes`; `kws_train.py` refuses arrays that differ from their meta file or were built from another manifest.
+
+Nothing is retrained or rebuilt: the training part was built with `--hashes` (`run_cpu_chain.sh`). The inputs of the test, as recorded and checked on disk on 2026-12-27 (no test array exists in the build folder):
+
+| input | sha256 |
+|---|---|
+| `results/kws/manifest.json` | `e385d89f1603e04f26c16d2739273f0db029de341cbbaa0d125c6090afd6c8da` |
+| `settings.json` | `6f26edc0a9b500f423d328dfe8d7bd05ad9c7f2bd6a7f9316b35656854edbc3a` |
+| train_x (87,843 clips) | `74a3cb1b3167b786bbe91edec65dbfdc769b0cd5fa8464f40e7101d47d6c4256` |
+| val_x (4,200 clips) | `b71811dc326e82026cb3ffbc6b58325b5e673d2655736c22ffe5d7a29f414182` |
+| (B) `judge_b_W.npy` | `19ca85dcaa0abadd743110041df95c52db1a3e93ccbc88e8e74cd376ae0c951c` |
+| (B) `judge_b_b.npy` | `75efcf01feec6ddf68d798388dfe3d6b23183208305a3952ff25d7d815f294c5` |
+| v0 seed 0 `best.pt` | `8ed951a82fc4b4014d05bc083941cef82224027ea377f64cebaf7e5e90465ac2` |
+| v0 seed 1 `best.pt` | `a5fa7b19b439726202ba95de11c5906165255f5f63ab7fcb8f5523450cca688e` |
+| v0 seed 2 `best.pt` | `007f20eb5496681b3fece2f46a86df3d78bafe546de542f81bf6376504c8236d` |
+
+Before the test: the review of these fixes, one rehearsal of `run_eval.sh val` on their commit, the outside reviewer's answer, and Mike's word.
